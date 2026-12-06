@@ -4,6 +4,7 @@
 > *Zero-dependency visual bridge connecting Google Antigravity IDE to local StepCode CLI (`stepfun/step-5` · `max`).*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/myklovenyzforever/agy-stepcode-cli-bridge)](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](#支持系统与依赖要求)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen.svg)](package.json)
@@ -79,6 +80,10 @@ node scripts/install.mjs install
 安装器会将发行文件复制到 `~/.gemini/config/plugins/agy-stepcode-bridge` 并自动执行 `doctor` 健康检查（检查 Node 版本、33 个必需发行文件、JSON 格式、JS 语法及本机 StepCode CLI 可执行文件）。若已在目标插件目录中，直接运行 `node scripts/install.mjs doctor` 即可。重新加载 Antigravity 插件后，可从右侧辅助栏插件菜单打开 **StepCode Bridge**。[打开 StepCode Bridge](sidecar://agy-stepcode-bridge/panel/)
 
 卸载命令为 `node scripts/install.mjs uninstall`（仅移除插件目录中的发行文件，保留 `~/.stepcode` 模型配置与会话记录）。
+
+### 方式三：下载 Release 压缩包直接解压（免 Git）
+
+前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.1.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
 
 ### 可选环境变量
 
@@ -168,6 +173,42 @@ node --test tests/bridge.test.mjs
 - 两个插件分别注册独立的 `stepcode` 与 `codex` MCP 服务、独立守护进程与独立数据目录，互不干扰；
 - 两个顶栏胶囊共享窗口右上角菜单栏槽位（从左到右依次为 **StepCode**、**Codex**），不挤压聊天栏标题区的 `usage-monitor`；
 - 仅开启其中一个开关时自动走对应 CLI；两个开关同时开启时，按对话中点名的模型路由，或并行调用做多模型交叉审查。
+
+---
+
+## 目录结构
+
+```text
+agy-stepcode-cli-bridge/
+├── plugin.json                      # Antigravity 插件清单
+├── mcp_config.json                  # MCP 服务注册配置
+├── bridge-daemon.mjs                # 单例 Control Hub 守护进程（原子锁 + 生命周期管理）
+├── assets/logo.svg                  # 无背景阶跃星辰圆形五方格矢量图标
+├── lib/
+│   ├── stepcode-client.mjs          # StepCode JSONL RPC 持久客户端与进程池
+│   ├── stepcode-config.mjs          # ~/.stepcode 配置原子读写与隐私脱敏过滤器
+│   ├── stepcode-quota.mjs           # 科研计划 /desk/v2/open/cost 额度查询与缓存
+│   ├── job-runner.mjs               # 异步任务执行、steer 追加指令、中止与 Git 补丁采集
+│   ├── hub-service.mjs              # 对话开关门禁、模型目录、⚡ 连接测试与状态聚合
+│   ├── http-bridge.mjs              # 本地鉴权 HTTP API 服务
+│   ├── store.mjs                    # 按对话独立状态、历史索引与会话映射持久化
+│   ├── cdp-injector.mjs             # 跨平台 DevToolsActivePort 探测与顶栏胶囊注入
+│   ├── cdp-socket.mjs               # 零依赖本地回环 WebSocket 客户端
+│   ├── file-tools.mjs               # UTF-8 / UTF-16LE 大文件行区间切片器
+│   └── paths.mjs                    # 跨平台路径解析与原子写入工具
+├── mcp/
+│   ├── server.mjs                   # Stdio MCP 服务端
+│   └── hub-client.mjs               # Control Hub 自动拉起与通信客户端
+├── sidecars/panel/
+│   ├── sidecar.json                 # 原生右侧辅助栏声明
+│   ├── main.mjs                     # 右侧栏本地代理服务
+│   ├── overlay-client.js            # 顶栏悬浮胶囊前端（开关 + 跨对话实时计时 + 刷新额度）
+│   └── web/                         # 右侧栏控制台前端（index.html / app.js / styles.css）
+├── rules/AGENTS.md                  # 自动注入的 StepCode 对话调度规则
+├── skills/stepcode-bridge/SKILL.md  # StepCode 桥接技能说明
+├── scripts/install.mjs              # 跨平台安装 / doctor 自检 / 卸载脚本
+└── tests/                           # 端到端与单元自动化测试（bridge.test.mjs / mock-step.mjs）
+```
 
 ---
 
