@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="StepFun">
-  <defs>
-    <linearGradient id="stepfun-blue" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop stop-color="#01A9FF"/>
-      <stop offset="1" stop-color="#0160FF"/>
-    </linearGradient>
-  </defs>
-  <rect x="10" y="10" width="108" height="108" rx="26" fill="#0B132B" stroke="#1E293B" stroke-width="2"/>
-  <g transform="translate(28, 28) scale(3)">
-    <path fill="url(#stepfun-blue)" fill-rule="evenodd" d="M22.012 0h1.032v.927H24v.968h-.956V3.78h-1.032V1.896h-1.878v-.97h1.878V0zM2.6 12.371V1.87h.969v10.502h-.97zm10.423.66h10.95v.918h-6.208v9.579h-4.742V13.03zM5.629 3.333v12.356H0v4.51h10.386V8L20.859 8l-.003-4.668-15.227.001z"/>
+  <g transform="translate(10, 10) scale(4.5)">
+    <circle cx="12" cy="12" r="11.7" fill="#000000" stroke="rgba(255,255,255,0.22)" stroke-width="0.45"/>
+    <path fill="#FFFFFF" d="M8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z"/>
   </g>
 </svg>

@@ -84,6 +84,7 @@ let lastInspectorSig = '';
 let lastHistListSig = '';
 let pollTimer = null;
 let currentPoll = null;
+let refreshingQuota = false;
 
 // Preserve interactive UI state across 1.6s live polls so scrollbars & dropdowns never snap back
 const openDetailKeys = new Set();
@@ -404,7 +405,7 @@ function mountShell() {
   rootEl.innerHTML = `
     <header class="topbar">
       <div class="brand">
-        <img src="/logo.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;" />
+        <img src="/logo.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;" />
         <div>
           <h1>AGY-StepCode-Bridge</h1>
           <div class="sub" id="top-sub">正在连接本地 StepCode RPC...</div>
@@ -456,16 +457,7 @@ function mountShell() {
     }
   });
 
-  document.getElementById('btn-refresh-top')?.addEventListener('click', async () => {
-    showToast('正在刷新模型与费用额度...');
-    try {
-      await api('/api/refresh', { method: 'POST', body: { conversationId: getCurrentConvId() || undefined } });
-      await pollState(true);
-      showToast('已更新模型、思考档位与额度');
-    } catch (err) {
-      showToast(`刷新失败: ${err.message}`);
-    }
-  });
+  document.getElementById('btn-refresh-top')?.addEventListener('click', refreshPanelQuota);
 }
 
 function switchTab(tab) {
@@ -636,8 +628,9 @@ function renderControlBarHtml() {
           `).join('')}
           ${cid && conv.sandbox ? '<button type="button" class="chip" data-sandbox="">跟随默认沙盒</button>' : ''}
         </div>
-        <div class="muted">
-          ${renderQuotaInlineHtml()}
+        <div class="row">
+          <span class="muted">${renderQuotaInlineHtml()}</span>
+          <button type="button" class="btn" id="wb-refresh-quota" style="padding:2px 8px;font-size:11.5px;" title="立即刷新剩余额度">↻ 刷新额度</button>
         </div>
       </div>
     </section>
@@ -647,12 +640,49 @@ function renderControlBarHtml() {
 function renderQuotaInlineHtml() {
   const q = state.quota;
   if (!q?.available) return q?.pending ? '正在查询额度' : '暂无费用额度';
-  return q.unlimited ? 'Unlimited' : `额度剩余 ${Number(q.primary.remainingPercent)}%`;
+  if (q.unlimited) return 'Unlimited';
+  const percent = q.primary?.remainingPercent;
+  const balance = Number.isFinite(q.remaining) ? esc(money(q.remaining, q.currency || 'CNY')) : '';
+  return [percent != null ? `余 ${Number(percent)}%` : '', balance].filter(Boolean).join(' · ') || '暂无费用额度';
 }
 
 function money(value, currency) {
   try { return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, maximumFractionDigits: 4 }).format(value); }
   catch { return `${Number(value)} ${String(currency)}`; }
+}
+
+function updateQuotaRefreshButtons() {
+  for (const id of ['wb-refresh-quota', 'refresh-quota', 'btn-refresh-top']) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.disabled = refreshingQuota;
+    if (id === 'wb-refresh-quota') button.textContent = refreshingQuota ? '刷新中…' : '↻ 刷新额度';
+  }
+}
+
+async function refreshPanelQuota(event) {
+  if (refreshingQuota) return;
+  const cid = getCurrentConvId();
+  const fromHeader = event.currentTarget.id === 'btn-refresh-top';
+  refreshingQuota = true;
+  updateQuotaRefreshButtons();
+  try {
+    const result = await api('/api/refresh', { method: 'POST', body: { conversationId: cid || undefined } });
+    if (cid === getCurrentConvId() && result.quota) {
+      state.quota = result.quota;
+      renderActiveTab();
+    }
+    await pollState(true);
+    if (cid !== getCurrentConvId()) return;
+    if (result.quota?.error) showToast(result.quota.error);
+    else if (!fromHeader && !result.quota?.available) showToast('当前费用端点未提供额度');
+    else showToast(fromHeader ? '已更新模型、思考档位与额度' : '已刷新最新费用额度');
+  } catch (err) {
+    if (cid === getCurrentConvId()) showToast(`刷新失败：${err.message}`);
+  } finally {
+    refreshingQuota = false;
+    updateQuotaRefreshButtons();
+  }
 }
 
 function renderQuotaCardHtml() {
@@ -850,6 +880,8 @@ function renderJobInspectorHtml(job, emptyMessage) {
 }
 
 function bindControlBarEvents() {
+  updateQuotaRefreshButtons();
+  document.getElementById('wb-refresh-quota')?.addEventListener('click', refreshPanelQuota);
   const savePatch = async (patch, setAsDefault = false) => {
     const cid = getCurrentConvId();
     if (setAsDefault && !cid) return;
@@ -1387,7 +1419,7 @@ function renderActiveTab(force = false) {
       const card = container.querySelector('#provider-card');
       if (oldCard && oldCard.dataset.version === providerVersion) card.replaceWith(oldCard);
       else { card.dataset.version = providerVersion; bindProviderForm(); }
-      document.getElementById('refresh-quota')?.addEventListener('click', () => document.getElementById('btn-refresh-top').click());
+      document.getElementById('refresh-quota')?.addEventListener('click', refreshPanelQuota);
       for (const [id, key] of Object.entries({
         'set-default-stepcode': 'defaultStepCodeEnabled', 'set-default-model': 'defaultModel',
         'set-default-effort': 'defaultReasoningEffort', 'set-default-sandbox': 'defaultSandbox',

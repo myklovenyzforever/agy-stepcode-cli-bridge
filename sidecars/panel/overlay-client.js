@@ -57,6 +57,8 @@
   let dockTimer = null;
   let lastRenderSig = '';
   let openingSidebar = false;
+  let refreshingQuota = false;
+  let failedQuotaRefreshFor;
   let currentTheme = 'dark';
   const pendingAccess = new Map();
   const acknowledgedAccess = new Map();
@@ -244,7 +246,7 @@
       const timer = setTimeout(() => {
         cfg.rpcPending.delete(id);
         reject(new Error('Bridge request timeout'));
-      }, 6000);
+      }, 12_000);
       cfg.rpcPending.set(id, { timer, resolve, reject });
       cfg.rpcQueue.push({ id, path, method, body });
     });
@@ -308,11 +310,23 @@
       background: transparent; color: var(--cb-text); cursor: pointer; user-select: none;
     }
     .pill:hover { background: var(--cb-bg-pill-hover); }
+    .pill-refresh {
+      height: 100%; padding: 0 7px 0 5px; border: none;
+      border-left: 1px solid color-mix(in srgb, var(--cb-border) 55%, transparent);
+      background: transparent; color: var(--cb-muted); display: inline-flex;
+      align-items: center; justify-content: center; cursor: pointer; -webkit-app-region: no-drag;
+    }
+    .pill-refresh:hover { color: var(--cb-text); background: var(--cb-bg-pill-hover); }
+    .pill-refresh:disabled { cursor: progress; }
+    .pill-refresh.is-spinning svg { animation: cap-spin 0.75s linear infinite; }
+    @keyframes cap-spin { to { transform: rotate(360deg); } }
     button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
-    .brand-icon { width: 13px; height: 13px; flex: none; color: var(--cb-accent); }
+    .brand-icon { width: 14px; height: 14px; flex: none; }
     .brand-icon.running { animation: pulse 1.3s ease-in-out infinite; }
     @keyframes pulse { 50% { transform: scale(1.12); opacity: .65; } }
-    @media (prefers-reduced-motion: reduce) { .brand-icon.running { animation: none; } }
+    @media (prefers-reduced-motion: reduce) {
+      .brand-icon.running, .pill-refresh.is-spinning svg { animation: none; }
+    }
     .pill-tag {
       padding: 1px 6px; border-radius: 999px; background: var(--cb-accent-bg);
       color: var(--cb-accent-tag); border: 1px solid var(--cb-accent); font-size: 11px; font-weight: 700;
@@ -446,6 +460,26 @@
     }
   }
 
+  async function refreshStepCodeQuota() {
+    if (refreshingQuota) return;
+    const cid = getCurrentConversationId();
+    refreshingQuota = true;
+    failedQuotaRefreshFor = undefined;
+    renderCapsule();
+    try {
+      const res = await callViaCdp('/api/refresh', 'POST', { conversationId: cid });
+      if (disposed || getCurrentConversationId() !== cid) return;
+      if (res?.quota) state.quota = res.quota;
+      if (res?.effectiveDefaults) state.effectiveDefaults = res.effectiveDefaults;
+      if (res?.configDefaults) state.configDefaults = res.configDefaults;
+    } catch {
+      failedQuotaRefreshFor = cid;
+    } finally {
+      refreshingQuota = false;
+      if (!disposed) renderCapsule();
+    }
+  }
+
   function renderCapsule() {
     const prefTheme = state?.settings?.uiTheme || 'auto';
     currentTheme = (prefTheme === 'dark' || prefTheme === 'light') ? prefTheme : detectTheme();
@@ -469,7 +503,8 @@
     const statusClass = active ? ' running' : recentFailure ? ' failed' : '';
 
     const pending = pendingAccess.has(cid);
-    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${label}|${effort}|${qText}`;
+    const refreshTitle = failedQuotaRefreshFor === cid || quota?.error ? '额度刷新失败，点击重试' : '立即刷新 StepCode 剩余额度';
+    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${label}|${effort}|${qText}|${refreshingQuota}|${refreshTitle}`;
     if (sig === lastRenderSig && capsuleRoot.firstChild) return;
     lastRenderSig = sig;
 
@@ -480,13 +515,19 @@
             <span>${isOn ? '● 开' : '○ 关'}</span>
           </button>
           <button type="button" class="pill" id="cap-btn" title="点击直接打开右侧 StepCode Bridge 面板">
-            <svg class="brand-icon${active ? ' running' : ''}" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-              <defs><linearGradient id="stepfun-blue" x2="100%" y2="100%"><stop stop-color="#01A9FF"/><stop offset="1" stop-color="#0160FF"/></linearGradient></defs>
-              <path fill="url(#stepfun-blue)" fill-rule="evenodd" d="M22.012 0h1.032v.927H24v.968h-.956V3.78h-1.032V1.896h-1.878v-.97h1.878V0zM2.6 12.371V1.87h.969v10.502h-.97zm10.423.66h10.95v.918h-6.208v9.579h-4.742V13.03zM5.629 3.333v12.356H0v4.51h10.386V8L20.859 8l-.003-4.668-15.227.001z"/>
+            <svg class="brand-icon${active ? ' running' : ''}" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="11.6" fill="#000000" stroke="rgba(255,255,255,0.28)" stroke-width="0.7"/>
+              <path fill="#FFFFFF" d="M8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z"/>
             </svg>
             <span>${esc(label)}</span>
             <span class="pill-tag">${esc(effort)}</span>
             <span class="pill-quota">${esc(qText)}</span>
+          </button>
+          <button type="button" class="pill-refresh ${refreshingQuota ? 'is-spinning' : ''}" id="cap-refresh" ${refreshingQuota ? 'disabled' : ''} title="${refreshTitle}" aria-label="刷新额度" aria-busy="${refreshingQuota}">
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67"/>
+              <path d="M13.5 2.5v2.6h-2.6"/>
+            </svg>
           </button>
         </div>
       </div>
@@ -498,6 +539,10 @@
     capsuleShadow.getElementById('cap-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
       void openRightSidebar();
+    });
+    capsuleShadow.getElementById('cap-refresh')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void refreshStepCodeQuota();
     });
   }
 
