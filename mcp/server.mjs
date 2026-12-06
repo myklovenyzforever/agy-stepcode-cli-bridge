@@ -7,7 +7,7 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '1.2.1',
+  version: '1.3.0',
 };
 
 const TOOLS = [
@@ -232,16 +232,20 @@ async function handleToolCall(name, args = {}) {
     }
     case 'stepcode_ui': {
       const lease = await hubClient.ensureHub();
-      const qs = new URLSearchParams({ limit: '10' });
-      if (args?.conversationId) qs.set('conversationId', String(args.conversationId));
+      const cid = args?.conversationId ? String(args.conversationId).trim() : '';
+      const qs = new URLSearchParams({ limit: '10', view: 'monitor' });
+      if (cid) qs.set('conversationId', cid);
       const state = await hubClient.callApi(`/api/state?${qs.toString()}`, { method: 'GET', timeoutMs: 15_000 });
+      const allActiveJobs = Array.isArray(state.activeJobs) ? state.activeJobs : [];
+      const activeJobs = cid ? allActiveJobs.filter((job) => job.conversationId === cid) : allActiveJobs;
       return {
         sidecarLink: 'sidecar://agy-stepcode-bridge/panel/',
         hubPid: lease.pid,
         stepcodeAccess: state.stepcodeAccess,
         settings: state.settings,
         effectiveDefaults: state.effectiveDefaults,
-        activeJobs: state.activeJobs,
+        activeJobs,
+        otherActiveJobsCount: cid ? allActiveJobs.length - activeJobs.length : 0,
         quota: state.quota,
       };
     }

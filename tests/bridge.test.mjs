@@ -11,9 +11,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir } from '../lib/paths.mjs';
-import { fetchStepCodeQuota, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
+import { fetchStepCodeQuota, normalizeBaseUrl, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
 import { estimateOutputTokens, JobRunner, normalizeTokenUsage, OutputSpeedTracker } from '../lib/job-runner.mjs';
 import { BridgeStore } from '../lib/store.mjs';
+import { StepCodeBridgeHub } from '../lib/hub-service.mjs';
 import { readFileSlice } from '../lib/file-tools.mjs';
 import { LoopbackSocket } from '../lib/cdp-socket.mjs';
 import { CdpCapsuleInjector } from '../lib/cdp-injector.mjs';
@@ -161,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.2.1'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.3.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -196,6 +197,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(cold.ok, true);
     assert.equal(cold.cliFound, true);
     assert.equal(cold.rpcConnected, false);
+    assert.equal(cold.quota.provider, cold.provider);
     writeFileSync(join(home, 'ready'), '');
     await until(async () => (await api('/api/models')).models.some((v) => v.id === 'rpc-only'));
   });
@@ -263,6 +265,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.ok(Number.isFinite(connected.apiLatencyMs) && connected.apiLatencyMs >= 0);
     assert.match(connected.message, /连接正常 · step-5 \/ max · \d+ms/);
     assert.equal(connected.quota.primary.remainingPercent, 88);
+    assert.equal(connected.quota.provider, connected.provider);
     assert.equal(events().filter((event) => event.op === 'get_state').length, previousStateChecks + 1);
 
     await api('/api/settings', { conversationId: blocked, conversationState: { model: 'other/small', reasoningEffort: 'high' } });
@@ -305,6 +308,10 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(result.status, 'completed'); assert.equal(result.model, 'step-5'); assert.equal(result.reasoningEffort, 'max');
     assert.match(result.response, /完成\u2028step-5 max/); assert.match(result.response, /2: beta\n3: 丙/); assert.doesNotMatch(result.response, /1: alpha/);
     assert.equal(result.tokenUsage.totalTokens, 16); assert.equal(result.tokenUsage.cost, 0.1); assert.equal(result.tokenUsage.contextUsage.tokens, 16);
+    assert.equal(result.tokenUsage.costScope, 'turn');
+    assert.equal(result.modelFullId, 'stepfun/step-5');
+    assert.equal(result.tokenUsage.contextUsage.contextWindow, 1_000_000);
+    assert.ok(Number.isFinite(result.ttftMs) && result.ttftMs >= 0);
     assert.equal(result.tokenUsage.totalInputTokens, 12); assert.equal(result.tokenUsage.cacheHitPercent, 0);
     assert.deepEqual(Object.keys(result.speed).sort(), ['avgTokPerSec', 'liveTokPerSec', 'peakTokPerSec']);
     assert.equal(result.speed.liveTokPerSec, 0); assert.ok(result.speed.avgTokPerSec > 0);
@@ -317,13 +324,17 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.deepEqual(launch.flags, ['--mode','rpc','--include-live-events','--no-update-check','--approve','--cwd',work,'--approval-mode','auto','--non-interactive-approval','allow']);
     assert.equal(launch.preset, 'full-access'); assert.equal(launch.approval, 'auto'); assert.equal(launch.nonInteractive, 'allow');
     const detail = (await api('/api/job?id=' + result.jobId)).job;
-    assert.ok(detail.steps.some((s) => s.label === 'read' && s.detail === 'done'));
+    const readStep = detail.steps.find((s) => s.label === '读取文件 · sample.txt' && s.toolName === 'read' && s.detail === 'done');
+    assert.equal(readStep?.stepId, 'tool-1');
+    assert.equal(readStep.key, undefined);
     assert.equal(detail.reasoningBuffer, '已检查');
     assert.deepEqual(detail.speed, result.speed);
     assert.deepEqual(json(join(files.jobsDir, result.jobId + '.json')).speed, result.speed);
     await api('/api/settings', { conversationId: cid, conversationState: { model: 'other/small', reasoningEffort: 'max' } });
     const cost = await peer.ok('stepcode_models', { conversationId: cid, forceRefresh: true });
     assert.equal(cost.providerConfig.provider, 'other'); assert.equal(received, 'Bearer ' + envKey);
+    assert.equal(cost.quota.provider, 'other');
+    assert.ok(Number.isFinite(cost.quota.checkedAt));
     const review = await peer.ok('stepcode_run', { conversationId: cid, prompt: '[fallback]', cwd: work, mode: 'review', sandbox: 'danger-full-access' });
     assert.equal(review.reasoningEffort, 'high'); assert.equal(review.model, 'other/small'); assert.equal(review.sandbox, 'read-only'); assert.match(review.response, /完成/);
     const readEvent = events().find((e) => e.op === 'stream-ready' && e.message === '[fallback]');
@@ -335,6 +346,35 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(forced.reasoningEffort, 'off'); assert.equal(forced.model, 'small');
   });
 
+  await t.test('真实 phase 推进、TTFT 与空 setStatus 过滤', async () => {
+    const started = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, prompt: '[phase]', waitSec: 0 });
+    const phases = new Set();
+    let detail;
+    let sawCancelRejection = false;
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      detail = (await api(`/api/job?id=${started.jobId}`)).job;
+      phases.add(detail.phase);
+      if (detail.phase === 'thinking') assert.equal(detail.ttftMs, null);
+      if (detail.phase === 'finalizing' && !sawCancelRejection) {
+        const rejected = await api('/api/cancel', { conversationId: cid, jobId: started.jobId });
+        assert.equal(rejected.cancelAccepted, false);
+        assert.equal(rejected.cancelReason, null);
+        sawCancelRejection = true;
+      }
+      if (detail.status !== 'running') break;
+      await delay(10);
+    }
+    assert.equal(detail.status, 'completed');
+    assert.ok(sawCancelRejection);
+    for (const phase of ['running_turn', 'thinking', 'responding', 'running_tool', 'finalizing', 'completed']) {
+      assert.ok(phases.has(phase), `missing phase ${phase}: ${[...phases].join(',')}`);
+    }
+    assert.ok(detail.ttftMs >= 50, `ttftMs=${detail.ttftMs}`);
+    assert.ok(!detail.steps.some((step) => step.label === 'setStatus'));
+    assert.ok(detail.steps.some((step) => step.toolName === 'read' && step.label.startsWith('读取文件')));
+  });
+
   await t.test('并行任务隔离、前台分段等待、steer、clear_queue 与 abort', async () => {
     const run = (tag) => peer.ok('stepcode_run', { conversationId: cid, prompt: '[hold] ' + tag, cwd: work, waitSec: 0 });
     const [a,b] = await Promise.all([run('first'), run('second')]);
@@ -342,6 +382,9 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     await until(() => events().filter((e) => e.op === 'stream-ready' && e.message.startsWith('[hold]')).length === 2);
     const held = events().filter((e) => e.op === 'stream-ready' && e.message.startsWith('[hold]'));
     assert.notEqual(held[0].pid, held[1].pid); assert.notEqual(held[0].file, held[1].file);
+    const isolatedUi = await other.ok('stepcode_ui', { conversationId: blocked });
+    assert.deepEqual(isolatedUi.activeJobs, []);
+    assert.equal(isolatedUi.otherActiveJobsCount, 2);
     const live = await peer.ok('stepcode_wait', { conversationId: cid, jobId: a.jobId, waitSec: 0 });
     assert.equal(live.status, 'running'); assert.match(live.livePreview, /流\u2028式\u2029示例/);
     assert.equal(live.reasoningPreview, '检查中');
@@ -352,6 +395,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
       other.ok('stepcode_wait', { conversationId: cid, jobId: b.jobId, cancel: true, waitSec: 6 }),
     ]);
     assert.equal(steered.status, 'completed'); assert.equal(steered.response, '收到 继续检查'); assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.cancelAccepted, true);
     const ops = events().filter((e) => e.pid === held.find((h) => h.message.endsWith('second')).pid).map((e) => e.op);
     assert.equal(ops[ops.indexOf('abort') - 1], 'clear_queue');
   });
@@ -366,7 +410,27 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
       const { job } = await api('/api/job?id=' + out.jobId);
       assert.ok(job.changedFiles.some((f) => f.path === 'sample.txt'));
       assert.match(job.diffText, /^\+updated by StepCode$/m);
+      assert.ok(job.fileDiffs.some((file) => file.path === 'sample.txt' && file.added > 0 && file.patch.includes('updated by StepCode')));
       assert.match(job.responseText, /完成/);
+      const stagedPrompt = '[hold] inspect staged change';
+      const inProgress = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, prompt: stagedPrompt, waitSec: 0 });
+      await until(() => events().some((event) => event.op === 'stream-ready' && event.message === stagedPrompt));
+      const trackedFile = join(work, 'sample.txt');
+      writeFileSync(trackedFile, `${readFileSync(trackedFile, 'utf8')}\nstaged only\n`);
+      assert.equal(spawnSync('git', ['add', '--', 'sample.txt'], { cwd: work, windowsHide: true }).status, 0);
+      const staged = await peer.ok('stepcode_wait', { conversationId: cid, jobId: inProgress.jobId, steer: 'finish', waitSec: 8 });
+      const stagedPatch = staged.fileDiffs.find((file) => file.path === 'sample.txt');
+      assert.match((await api('/api/job?id=' + staged.jobId)).job.diffText, /^\+staged only$/m);
+      assert.match(stagedPatch.patch, /^\+staged only$/m);
+      assert.ok(stagedPatch.added > 0);
+      const untracked = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, prompt: '[untracked]', waitSec: 10 });
+      const untrackedJob = (await api('/api/job?id=' + untracked.jobId)).job;
+      const fileDiff = untrackedJob.fileDiffs.find((file) => file.path === 'untracked.txt');
+      assert.ok(fileDiff);
+      assert.equal(fileDiff.untracked, true);
+      assert.equal(fileDiff.truncated, true);
+      assert.equal(fileDiff.previewOnly, true);
+      assert.match(fileDiff.patch, /\+xxxx/);
     });
   }
 
@@ -376,13 +440,31 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(r.content, '2: beta'); assert.ok(r.hasMore);
     assert.ok((await peer.tool('stepcode_read_slice', { path: modelsFile, conversationId: cid })).isError);
     assert.ok((await call('list')).threads.some((item) => item.threadId === thread));
-    assert.equal((await peer.ok('stepcode_run', { conversationId: cid, cwd: work, sessionKey: 'review-session', mode: 'ask', prompt: 'second turn' })).threadId, thread);
+    const secondTurn = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, sessionKey: 'review-session', mode: 'ask', prompt: 'second turn' });
+    assert.equal(secondTurn.threadId, thread);
+    assert.equal(secondTurn.tokenUsage.totalTokens, 16);
+    assert.equal(secondTurn.tokenUsage.cost, 0.1);
+    assert.equal(secondTurn.tokenUsage.costScope, 'turn');
+    assert.equal(secondTurn.tokenUsage.contextUsage.tokens, 32);
+    assert.equal(secondTurn.tokenUsage.contextUsage.contextWindow, 1_000_000);
     const read = await call('read', { threadId: thread });
     assert.equal(read.messages.filter((m) => m.role === 'user').length, 2);
     assert.ok((await call('compact', { threadId: thread })).compacted);
     const fork = await call('fork', { threadId: thread });
     assert.notEqual(fork.threadId, thread); assert.ok((await call('close', { threadId: fork.threadId })).closed);
     assert.ok(!(await call('list')).threads.some((v) => v.threadId === fork.threadId));
+    const sessionKey = 'missing-session-test';
+    const original = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, sessionKey, mode: 'ask', prompt: 'create disposable thread' });
+    const originalMeta = json(files.threadsFile)[original.threadId];
+    assert.equal(dirname(originalMeta.sessionFile), home);
+    rmSync(originalMeta.sessionFile);
+    for (const binding of [{ sessionKey }, { threadId: original.threadId }]) {
+      const failed = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, ...binding, mode: 'ask', prompt: 'resume missing thread' });
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.error, /原会话文件已丢失/);
+    }
+    const stillBound = Object.values(json(files.threadsFile)).filter((item) => item.sessionKey === sessionKey);
+    assert.deepEqual(stillBound, [originalMeta]);
     for (const label of ['[failure]', '[error]', '[private]']) {
       const result = await peer.ok('stepcode_run', { conversationId: cid, cwd: work, prompt: label, mode: 'ask' });
       assert.equal(result.status, label === '[private]' ? 'completed' : 'failed');
@@ -397,6 +479,15 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
       }
     }
     checkDir(data); checkPrivate(peer.stderr()); checkPrivate(other.stderr());
+  });
+
+  await t.test('monitor 轻量状态跳过全盘历史分组', async () => {
+    const monitor = await api(`/api/state?conversationId=${cid}&view=monitor`);
+    assert.deepEqual(monitor.conversationGroups, []);
+    assert.ok(monitor.history.length > 0);
+    assert.ok(monitor.history.every((job) => job.conversationId === cid));
+    const full = await api(`/api/state?conversationId=${cid}`);
+    assert.ok(full.conversationGroups.length > 0);
   });
 
   await t.test('原子更新 provider 配置、保留字段、默认值同步和即时费用刷新', async () => {
@@ -416,6 +507,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.match(readFileSync(cfg,'utf8'), /\[extensions\.demo\]\r\ndefaultModel = "keep"/);
     unlimited = true;
     const state = await api('/api/refresh', { conversationId: cid });
+    assert.equal(state.quota.provider, state.providerConfig.provider);
     assert.equal(state.quota.primary.label, 'Unlimited'); assert.equal(state.quota.used, 10.0001); assert.equal(state.quota.poolName, 'team');
     assert.equal(received, 'Bearer ' + rotated); assert.equal(paths.at(-1), '/custom/cost');
     await api('/api/provider-config', { provider: 'other', modelId: 'step-5', apiKey: '', baseUrl, costApiUrl: '' });
@@ -504,6 +596,48 @@ test('Token 用量兼容 StepCode 分离口径与 OpenAI 包含口径', () => {
   assert.equal(full.cacheHitPercent, 100);
 });
 
+test('缺少费用基线时单次零费用与会话累计费用分开记录', async (t) => {
+  const root = temp();
+  t.after(() => removeTemp(root));
+  const store = new BridgeStore(root);
+  const run = async (id, cost) => {
+    let statsCalls = 0;
+    const worker = {
+      async prepareSession() { return { messageCount: 2 }; },
+      async request(type) {
+        if (type !== 'get_session_stats') return {};
+        if (++statsCalls === 1) throw new Error('baseline unavailable');
+        return { tokens: { input: 120, output: 40 }, cost: { total: 0.8, currency: 'CNY' } };
+      },
+      async prompt(_prompt, emit) {
+        emit({ type: 'message_start', message: { role: 'assistant' } });
+        emit({ type: 'message_end', message: {
+          role: 'assistant', content: [{ type: 'text', text: 'answer' }], usage: { input: 12, output: 4, cost },
+        } });
+        emit({ type: 'agent_settled' });
+        return {};
+      },
+    };
+    const runner = new JobRunner({
+      store, requireAccess() {},
+      pool: { async acquire(_cwd, _tier, reserved) { reserved(worker); return worker; }, release() {} },
+    });
+    store.createJob({ jobId: id, cwd: root, prompt: 'inspect', sandbox: 'read-only' });
+    await runner.execute({ jobId: id, cwd: root, sandbox: 'read-only', resolved: { provider: 'stepfun', modelId: 'step-5' },
+      speedTracker: new OutputSpeedTracker(), queuedSteers: [] }, 'inspect');
+    assert.equal(store.getJob(id).status, 'completed');
+    return store.getJob(id).tokenUsage;
+  };
+  const cumulative = await run('cumulative-cost');
+  assert.equal(cumulative.usageScope, 'turn');
+  assert.equal(cumulative.cost, 0.8);
+  assert.equal(cumulative.costScope, 'session');
+  assert.equal(cumulative.costCurrency, 'CNY');
+  const free = await run('free-turn', { total: 0, currency: 'CNY' });
+  assert.equal(free.cost, 0);
+  assert.equal(free.costScope, 'turn');
+});
+
 test('BridgeStore 空闲读取归零并持久化完成速度', (t) => {
   const root = temp();
   t.after(() => removeTemp(root));
@@ -522,6 +656,46 @@ test('BridgeStore 空闲读取归零并持久化完成速度', (t) => {
   assert.deepEqual(archived.speed, { liveTokPerSec: 0, avgTokPerSec: 120, peakTokPerSec: 61.2 });
   assert.deepEqual(json(join(store.paths.jobsDir, 'speed-job.json')).speed, archived.speed);
   assert.deepEqual(store.listConversationHistory('conv-speed')[0].speed, archived.speed);
+});
+
+test('BridgeStore 归档异常时移出活跃任务并提供内存兜底', (t) => {
+  const root = temp();
+  t.after(() => removeTemp(root));
+  const store = new BridgeStore(root);
+  store.createJob({ jobId: 'fallback-job', prompt: 'fallback', cwd: root, conversationId: 'conv-fallback' });
+  store._archiveJob = () => { throw new Error('simulated disk failure'); };
+  const finished = store.finishJob('fallback-job', { status: 'completed', responseText: 'ok' });
+  assert.equal(finished.archiveError, 'simulated disk failure');
+  assert.equal(store.listActiveJobs().length, 0);
+  assert.equal(store.getJob('fallback-job').status, 'completed');
+  assert.ok(store.listHistory({ conversationId: 'conv-fallback' }).some((job) => job.jobId === 'fallback-job'));
+  const pending = join(store.paths.jobsDir, 'fallback-job.json.pending');
+  const otherPending = join(store.paths.jobsDir, 'other-job.json.pending');
+  write(pending, finished);
+  write(otherPending, { ...finished, jobId: 'other-job', conversationId: 'conv-other' });
+  store.clearHistory({ conversationId: 'conv-fallback' });
+  assert.equal(store.getJob('fallback-job'), null);
+  assert.equal(existsSync(pending), false);
+  assert.equal(existsSync(otherPending), true);
+  store.clearHistory();
+  assert.equal(existsSync(otherPending), false);
+});
+
+test('历史筛选兼容模型 fullId 并支持 Job/Thread ID 搜索', (t) => {
+  const root = temp();
+  t.after(() => removeTemp(root));
+  const store = new BridgeStore(root);
+  for (const [jobId, threadId, model] of [['job-a', 'thread-a', 'other/small'], ['job-b', 'thread-b', 'step-5']]) {
+    store.createJob({ jobId, threadId, model, prompt: jobId, cwd: root, conversationId: 'conv-history' });
+    store.finishJob(jobId, { status: 'completed', responseText: 'ok' });
+  }
+  assert.deepEqual(store.listHistory({ conversationId: 'conv-history', model: 'small' }).map((job) => job.jobId), ['job-a']);
+  assert.deepEqual(store.listHistory({ conversationId: 'conv-history', search: 'thread-a' }).map((job) => job.jobId), ['job-a']);
+  assert.deepEqual(store.listHistory({ conversationId: 'conv-history', search: 'job-b' }).map((job) => job.jobId), ['job-b']);
+  store.createJob({ jobId: 'job-c', model: 'small', modelFullId: 'stepfun/small', prompt: 'same short ID', cwd: root, conversationId: 'conv-history' });
+  store.finishJob('job-c', { status: 'completed', responseText: 'ok' });
+  assert.deepEqual(store.listHistory({ conversationId: 'conv-history', model: 'other/small' }).map((job) => job.jobId), ['job-a']);
+  assert.deepEqual(store.listHistory({ conversationId: 'conv-history', model: 'stepfun/small' }).map((job) => job.jobId), ['job-c']);
 });
 
 test('独立路径、两级 CLI 回退和超大 UTF-16LE 文件的准确行号', (t) => {
@@ -591,6 +765,9 @@ test('worker 池保留三个空闲进程，二十分钟后回收', async (t) => 
   assert.equal(pool.diagnostics.workerCount, 3);
   const reused = await pool.acquire(root, 'read-only');
   assert.ok(workers.includes(reused));
+  const originalSession = reused.state.sessionId;
+  await assert.rejects(reused.prepareSession({ threadId: 'registered-thread', sessionFile: null }), /原会话文件已丢失/);
+  assert.equal(reused.state.sessionId, originalSession);
   pool.release(reused);
   for (const worker of pool.workers) worker.lastUsed = Date.now() - 20 * 60_000;
   pool.evict(); assert.equal(pool.diagnostics.workerCount, 0);
@@ -615,6 +792,55 @@ test('配置写入失败整体回滚，TOML 多行值和子表原样保留', (t)
   assert.ok(saved.startsWith(banner)); assert.ok(saved.endsWith(table));
   assert.match(saved, /'defaultModel' = "step-5" # selected/);
   assert.equal(readLocalCatalog({ home, env: {} }).config.defaultProvider, 'custom');
+});
+
+test('Base URL 规范化并返回解析后的模型与费用地址', (t) => {
+  const home = temp();
+  t.after(() => removeTemp(home));
+  writeFileSync(join(home, 'config.toml'), 'defaultProvider = "stepfun"\ndefaultModel = "step-5"\n');
+  write(join(home, 'models.json'), { providers: { stepfun: { baseUrl: 'https://api.stepfun.com/v1/responses/', models: [{ id: 'step-5' }] } } });
+  assert.equal(normalizeBaseUrl('https://example.com/v1/chat/completions/'), 'https://example.com/v1');
+  const catalog = readLocalCatalog({ home, env: {} });
+  assert.equal(catalog.baseUrl, 'https://api.stepfun.com/v1');
+  assert.equal(catalog.providerConfig.resolvedModelsUrl, 'https://api.stepfun.com/v1/models');
+  assert.equal(catalog.providerConfig.resolvedCostUrl, 'https://api.stepfun.com/desk/v2/open/cost');
+  assert.equal(catalog.providerConfig.crossOriginCost, false);
+  const secretInUrl = randomUUID();
+  write(join(home, 'models.json'), { providers: { stepfun: { baseUrl: `https://models.example.invalid/v1?api_key=${secretInUrl}` } } });
+  const invalid = readLocalCatalog({ home, env: {} });
+  assert.equal(invalid.baseUrl, '');
+  assert.equal(invalid.providerConfig.baseUrl, '');
+  assert.equal(invalid.providerConfig.resolvedModelsUrl, '');
+  assert.equal(invalid.providerConfig.resolvedCostUrl, '');
+  assert.ok(invalid.providerConfig.baseUrlError);
+  assert.doesNotMatch(JSON.stringify(invalid.providerConfig), new RegExp(secretInUrl));
+});
+
+test('胶囊轻量快照包含阶段、最近失败与补全线程元数据', async (t) => {
+  const root = temp(), home = join(root, 'home'), data = join(root, 'data'), work = join(root, 'work');
+  for (const dir of [home, data, work]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(home, 'config.toml'), 'defaultProvider = "stepfun"\ndefaultModel = "step-5"\ndefaultThinkingLevel = "max"\n');
+  write(join(home, 'models.json'), { providers: { stepfun: { baseUrl: 'https://api.stepfun.com/v1', models: [{ id: 'step-5' }] } } });
+  write(getBridgePaths(data).threadsFile, { malformed: null });
+  const hub = new StepCodeBridgeHub({ dataDir: data, env: { STEPCODE_HOME: home, PATH: '' } });
+  hub.warmMetadata = async () => {};
+  t.after(async () => { await hub.shutdown(); removeTemp(root); });
+  hub.store.updateConversationState('capsule-conv', { title: 'Capsule title', workspacePath: work });
+  hub.store.saveThreadMeta('capsule-thread', { conversationId: 'capsule-conv', cwd: work, sessionFile: join(root, 'session.json') });
+  hub.store.createJob({ jobId: 'capsule-active', threadId: 'capsule-thread', prompt: 'active', cwd: work, conversationId: 'capsule-conv', model: 'step-5' });
+  hub.store.createJob({ jobId: 'capsule-failed', prompt: 'failed', cwd: work, conversationId: 'capsule-conv', model: 'step-5' });
+  hub.store.finishJob('capsule-failed', { status: 'failed', error: 'boom' });
+  const snapshot = hub.getCapsuleSnapshot();
+  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'lastStep', 'liveTokPerSec', 'model', 'phase', 'reasoningEffort', 'startedAt'].sort());
+  assert.equal(snapshot.activeJobs[0].phase, 'starting');
+  assert.equal(snapshot.quota.provider, 'stepfun');
+  assert.ok(snapshot.recentFailures.some((job) => job.jobId === 'capsule-failed'));
+  assert.equal(snapshot.conversationStates['capsule-conv'].effectiveModel, 'step-5');
+  const state = await hub.getState({ conversationId: 'capsule-conv', view: 'monitor' });
+  assert.deepEqual(state.conversationGroups, []);
+  assert.equal(state.threads.length, 1);
+  assert.equal(state.threads[0].title, 'Capsule title');
+  assert.equal(state.threads[0].model, 'step-5');
 });
 
 // Register IDs from the actual rendered markup and dispatch native click events to their listeners.
@@ -952,14 +1178,15 @@ test('慢速额度刷新不阻塞开关，切换对话后丢弃旧额度', async
   assert.ok(deliver.mock.calls.slice(-3).every((call) => call.arguments[0][0].ok === false));
 });
 
-function createSidecarWindow(conversationId, fetch) {
+function createSidecarWindow(conversationId, fetch, { clipboard } = {}) {
   const dom = createMarkupFixture();
   const app = dom.create('app');
   const document = { documentElement: dom.create('html'), getElementById: dom.getElementById };
   const window = { location: new URL('http://localhost/panel/'), sidecar: { conversationId, fetch } };
   let poll;
-  runInNewContext(readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/app.js'), 'utf8'), {
-    document, window, URL, URLSearchParams, performance, setTimeout: () => 0, clearTimeout() {},
+  runInNewContext(readFileSync(join(PLUGIN_ROOT, 'sidecars', 'panel', 'web', 'app.js'), 'utf8'), {
+    document, window, URL, URLSearchParams, performance, navigator: clipboard ? { clipboard } : undefined,
+    setTimeout: () => 0, clearTimeout() {},
     setInterval(fn) { poll = fn; return 1; },
   });
   return { app, document, getElementById: dom.getElementById, poll: () => poll() };
@@ -1203,6 +1430,288 @@ test('费用与额度卡片显示缓存读取占比', async () => {
   assert.match(getElementById('tab-content').innerHTML, /缓存读取 <b>922<\/b> \(92\.2%\)/);
 });
 
+test('任务详情展示首字、1M 上下文与按文件补丁并支持复制', async () => {
+  const cid = 'panel-metrics';
+  const patch = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n';
+  const job = {
+    jobId: 'metrics-job', conversationId: cid, status: 'completed', phase: 'completed',
+    model: 'step-5', reasoningEffort: 'max', durationMs: 2000, updatedAt: new Date().toISOString(),
+    prompt: 'metrics', responseText: 'done', ttftMs: 1234,
+    tokenUsage: { inputTokens: 160000, outputTokens: 1000, totalTokens: 161000, cost: 0.02, costCurrency: 'CNY', costScope: 'turn',
+      contextUsage: { tokens: 160000, contextWindow: 1_000_000, percent: 16 } },
+    fileDiffs: [{ path: 'a.txt', status: 'M', added: 1, removed: 1, patch, untracked: false, truncated: false },
+      { path: 'b.txt', status: '??', added: 1, removed: 0, patch: '+preview', untracked: true, previewOnly: true, truncated: true }],
+    steps: [{ stepId: 'read-1', kind: 'tool', label: 'read', ts: new Date().toISOString(), detail: 'source' }],
+  };
+  const state = {
+    settings: { uiTheme: 'light' }, models: [], diagnostics: { connected: true }, conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [job], activeJobs: [], history: [job],
+    conversationGroups: [{ conversationId: cid, state: { conversationId: cid, title: 'Metrics' },
+      activeJobs: [], history: [job], historyCount: 1, updatedAt: Date.now() }],
+  };
+  let copied = '';
+  const { getElementById, poll } = createSidecarWindow(cid, async (path) => {
+    if (path.startsWith('/api/job?')) return Response.json({ job });
+    return Response.json(state);
+  }, { clipboard: { writeText: async (text) => { copied = text; } } });
+  const inspector = () => getElementById('mon-inspector-slot')?.innerHTML || '';
+  await until(() => inspector().includes('首字 1.2s'));
+  assert.match(inspector(), /上下文 160k \/ 1M \(16%\)/);
+  assert.match(inspector(), /单次花费/);
+  assert.match(inspector(), /a\.txt/);
+  assert.match(inspector(), /复制补丁/);
+  assert.match(inspector(), /复制预览/);
+  assert.match(inspector(), /data-detail-key="step:metrics-job:read-1"/);
+  getElementById('diff-copy-0').click();
+  await until(() => copied.includes('diff --git'));
+  assert.equal(copied, patch);
+  job.tokenUsage.costScope = 'session';
+  job.updatedAt = new Date(Date.now() + 1000).toISOString();
+  poll();
+  await until(() => inspector().includes('会话累计花费'));
+  assert.doesNotMatch(inspector(), /单次花费/);
+});
+
+test('面板切换同名模型时隐藏异源额度并校验端点预览', async () => {
+  const cid = 'quota-provider-panel';
+  const state = {
+    settings: { uiTheme: 'light' }, conversationId: cid, configDefaults: { defaultProvider: 'stepfun' },
+    models: [{ id: 'step-5', provider: 'stepfun', fullId: 'stepfun/step-5' }, { id: 'step-5', provider: 'other', fullId: 'other/step-5' }],
+    conversationState: { conversationId: cid, model: 'stepfun/step-5' },
+    effectiveDefaults: { provider: 'stepfun', modelId: 'step-5' }, providerConfig: { provider: 'stepfun', baseUrl: 'https://first.example.invalid/v1' },
+    conversationActiveJobs: [], conversationHistory: [],
+    quota: { available: true, provider: 'stepfun', primary: { remainingPercent: 79 } },
+  };
+  let requestedModel;
+  const { getElementById, poll } = createSidecarWindow(cid, async (path, { body }) => {
+    if (path === '/api/settings') {
+      requestedModel = JSON.parse(body).conversationState.model;
+      state.conversationState = { conversationId: cid, model: requestedModel };
+      state.effectiveDefaults = { provider: 'other', modelId: 'step-5' };
+      state.providerConfig = { provider: 'other', baseUrl: 'https://second.example.invalid/v1' };
+      return Response.json({ conversationState: state.conversationState, effectiveDefaults: state.effectiveDefaults });
+    }
+    return Response.json(state);
+  });
+  const controls = () => getElementById('mon-control-slot')?.innerHTML || '';
+  await until(() => controls().includes('余 79%'));
+  assert.match(controls(), /value="stepfun\/step-5"/);
+  assert.match(controls(), /value="other\/step-5"/);
+  const model = getElementById('wb-model-sel');
+  model.value = 'other/step-5';
+  model.dispatchEvent(new Event('change'));
+  await until(() => controls().includes('正在查询额度'));
+  assert.equal(requestedModel, 'other/step-5');
+  assert.doesNotMatch(controls(), /余 79%/);
+  state.quota = { available: true, provider: 'other', primary: { remainingPercent: 31 } };
+  poll();
+  await until(() => controls().includes('余 31%'));
+
+  const event = new Event('click');
+  Object.defineProperty(event, 'target', { value: { closest: () => ({ getAttribute: () => 'settings' }) } });
+  getElementById('tab-nav').dispatchEvent(event);
+  const baseInput = getElementById('provider-base-url');
+  const costInput = getElementById('provider-cost-url');
+  baseInput.value = 'https://second.example.invalid/v1/responses/';
+  costInput.value = 'https://billing.example.invalid/cost';
+  costInput.dispatchEvent(new Event('input'));
+  assert.equal(getElementById('provider-models-preview').textContent, 'https://second.example.invalid/v1/models');
+  assert.match(getElementById('provider-origin-warning').textContent, /billing\.example\.invalid/);
+  const secretInUrl = randomUUID();
+  costInput.value = `https://billing.example.invalid/cost?access_token=${secretInUrl}`;
+  costInput.dispatchEvent(new Event('input'));
+  assert.equal(getElementById('provider-cost-preview').textContent, '等待有效的费用地址');
+  assert.equal(getElementById('provider-origin-warning').hidden, true);
+});
+
+test('面板禁用收尾中止并尊重未接受的中止回执', async () => {
+  const cid = 'panel-finalizing';
+  const job = { jobId: 'ending-job', conversationId: cid, model: 'step-5', status: 'running', phase: 'finalizing', durationMs: 500 };
+  const state = { settings: {}, conversationId: cid, conversationActiveJobs: [job], activeJobs: [job] };
+  let cancelCalls = 0;
+  const { getElementById, poll } = createSidecarWindow(cid, async (path) => {
+    if (path === '/api/cancel') {
+      cancelCalls++;
+      job.phase = 'finalizing';
+      return Response.json({ cancelAccepted: false, status: 'running', phase: 'finalizing' });
+    }
+    if (path.startsWith('/api/job?')) return Response.json({ job });
+    return Response.json(state);
+  });
+  const button = () => getElementById('btn-job-cancel');
+  await until(() => button()?.disabled);
+  button().click();
+  assert.equal(cancelCalls, 0);
+  job.phase = 'responding';
+  poll();
+  await until(() => button() && !button().disabled);
+  button().click();
+  await until(() => getElementById('toast-box')?.textContent.includes('任务正在收尾，无法中止'));
+  assert.equal(cancelCalls, 1);
+});
+
+test('历史清空需要二次确认且不会首次点击直接删除', async () => {
+  const cid = 'panel-clear';
+  const row = { jobId: 'clear-job', conversationId: cid, status: 'completed', model: 'step-5', durationMs: 1000, promptPreview: 'clear' };
+  const state = {
+    settings: { uiTheme: 'light' }, models: [], conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [row], activeJobs: [], history: [row],
+    conversationGroups: [{ conversationId: cid, state: { conversationId: cid, title: 'Clear' },
+      activeJobs: [], history: [row], historyCount: 1, updatedAt: Date.now() }],
+  };
+  let clears = 0;
+  const { getElementById } = createSidecarWindow(cid, async (path, { method }) => {
+    if (path === '/api/history/clear') { clears++; return Response.json({ ok: true }); }
+    return Response.json(state);
+  });
+  const clickTab = (tab) => {
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', { value: { closest: () => ({ getAttribute: () => tab }) } });
+    getElementById('tab-nav').dispatchEvent(event);
+  };
+  await until(() => getElementById('mon-control-slot'));
+  clickTab('history');
+  await until(() => getElementById('btn-clear-hist'));
+  const button = getElementById('btn-clear-hist');
+  button.click();
+  assert.equal(clears, 0);
+  assert.equal(button.textContent, '确认清空全部？');
+  assert.equal(getElementById('hist-clear-note').hidden, false);
+  button.click();
+  await until(() => clears === 1);
+});
+
+test('会话线程支持预览、Fork，关闭失败不会假报成功', async () => {
+  const cid = 'panel-threads';
+  const threads = [{ threadId: 'thread-one', conversationId: cid, title: 'Thread one', model: 'step-5', sandbox: 'read-only', updatedAt: new Date().toISOString(), cwd: 'C:/work' }];
+  const state = { settings: { uiTheme: 'light' }, models: [], diagnostics: { connected: true }, conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [], threads };
+  let failClose = true;
+  const { getElementById } = createSidecarWindow(cid, async (path, { method, body }) => {
+    if (path === '/api/thread') {
+      const payload = JSON.parse(body);
+      if (payload.action === 'read') return Response.json({ threadId: payload.threadId, messages: [{ role: 'user', content: 'hello preview' }] });
+      if (payload.action === 'fork') {
+        state.threads.push({ ...threads[0], threadId: 'thread-fork', title: 'Thread fork' });
+        return Response.json({ threadId: 'thread-fork', forkedFrom: payload.threadId });
+      }
+      if (payload.action === 'close' && failClose) return Response.json({ error: 'close failed' }, { status: 500 });
+      return Response.json({ closed: true, threadId: payload.threadId });
+    }
+    return Response.json(state);
+  });
+  const clickTab = (tab) => {
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', { value: { closest: () => ({ getAttribute: () => tab }) } });
+    getElementById('tab-nav').dispatchEvent(event);
+  };
+  await until(() => getElementById('mon-control-slot'));
+  clickTab('settings');
+  await until(() => getElementById('thread-preview-0'));
+  getElementById('thread-preview-0').click();
+  await until(() => getElementById('tab-content')?.innerHTML.includes('hello preview'));
+  getElementById('thread-fork-0').click();
+  await until(() => (getElementById('toast-box')?.textContent || '').includes('已派生分支'));
+  await until(() => getElementById('tab-content')?.innerHTML.includes('新分支'));
+  failClose = true;
+  getElementById('thread-close-0').click();
+  await until(() => (getElementById('toast-box')?.textContent || '').includes('线程操作失败'));
+  assert.doesNotMatch(getElementById('toast-box').textContent, /已从桥接列表移除/);
+  failClose = false;
+  getElementById('thread-close-0').click();
+  await until(() => (getElementById('toast-box')?.textContent || '').includes('已从桥接列表移除'));
+});
+
+test('面板断连显示离线提示并在恢复后清除', async () => {
+  const cid = 'panel-offline';
+  const state = { settings: { uiTheme: 'light' }, models: [], diagnostics: { connected: true }, conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [] };
+  let offline = true;
+  const { getElementById, poll } = createSidecarWindow(cid, async () => {
+    if (offline) throw new Error('offline');
+    return Response.json(state);
+  });
+  await until(() => getElementById('top-sub'));
+  for (let i = 0; i < 4; i++) { poll(); await delay(20); }
+  await until(() => (getElementById('top-sub')?.textContent || '').includes('连接已断开'));
+  offline = false;
+  poll();
+  await until(() => (getElementById('top-sub')?.textContent || '').includes('RPC 已连接'));
+  assert.ok(!getElementById('top-sub').classList.contains('is-offline'));
+});
+
+test('胶囊显示多任务计数与低余额分级预警', async () => {
+  const { byId, context, load } = createCapsuleWindow();
+  const overlay = load();
+  const root = byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('root');
+  const base = {
+    ...overlay.getState(),
+    settings: { uiTheme: 'light', defaultStepCodeEnabled: true },
+    conversationStates: { current: { conversationId: 'current', enabled: true } },
+    stepcodeAccess: { conversationId: 'current', enabled: true },
+    activeJobs: [
+      { jobId: 'a', conversationId: 'current', model: 'step-5', reasoningEffort: 'max', durationMs: 1000 },
+      { jobId: 'b', conversationId: 'current', model: 'step-5', reasoningEffort: 'max', durationMs: 2000 },
+    ],
+    quota: { available: true, currency: 'CNY', remaining: 8, total: 100, primary: { remainingPercent: 8 } },
+  };
+  overlay.updateState(base);
+  assert.match(root.innerHTML, /aria-label="另有 1 项运行中">\+1<\/span>/);
+  assert.match(root.innerHTML, /pill-quota is-err[^>]*>余 8%<\/span>/);
+  overlay.updateState({ ...base, activeJobs: [base.activeJobs[0]], quota: { ...base.quota, remaining: 20, primary: { remainingPercent: 20 } } });
+  assert.match(root.innerHTML, /pill-quota is-warn[^>]*>余 20%<\/span>/);
+  const balance = { available: true, provider: 'stepfun', checkedAt: Date.now() - 100, primary: { remainingPercent: 50 } };
+  const current = { ...base, activeJobs: [], effectiveDefaults: { provider: 'stepfun' }, quota: balance, quotaConversationId: 'current' };
+  overlay.updateState(current);
+  const shadow = byId('agy-stepcode-bridge-capsule').shadowRoot;
+  shadow.getElementById('cap-refresh').click();
+  const failed = context.window.__AGYStepCodeBridgeConfig.rpcQueue.shift();
+  overlay.deliverRpcResponses([{ id: failed.id, ok: false, status: 503, error: 'temporary failure' }]);
+  await until(() => root.innerHTML.includes('余 50% · 过期'));
+  overlay.updateState({ ...current, quota: { ...balance, checkedAt: Date.now() + 100, provider: 'other', primary: { remainingPercent: 12 } } });
+  assert.doesNotMatch(root.innerHTML, /余 12%/);
+  assert.match(root.innerHTML, /余 50% · 过期/);
+  overlay.updateState({ ...current, quota: { ...balance, checkedAt: Date.now() + 200, primary: { remainingPercent: 47 } },
+    recentFailures: [{ conversationId: 'current', status: 'interrupted', finishedAt: new Date().toISOString() }] });
+  assert.match(root.innerHTML, /余 47%<\/span>/);
+  assert.doesNotMatch(root.innerHTML, /额度数据已过期/);
+  assert.match(root.innerHTML, /pill-wrap interrupted/);
+  assert.match(shadow.getElementById('cap-btn').getAttribute('title'), /任务已中断/);
+  overlay.dispose();
+});
+
+test('CDP 队列超时与过期响应双向丢弃', async (t) => {
+  const { context, byId, load } = createCapsuleWindow();
+  let expire;
+  context.setTimeout = (fn, ms) => {
+    if (ms === 12_000) { expire = fn; return 1; }
+    return setTimeout(fn, ms);
+  };
+  context.clearTimeout = () => {};
+  const overlay = load();
+  const shadow = byId('agy-stepcode-bridge-capsule').shadowRoot;
+  shadow.getElementById('cap-refresh').click();
+  const cfg = context.window.__AGYStepCodeBridgeConfig;
+  assert.equal(cfg.rpcQueue.length, 1);
+  assert.equal(cfg.rpcPending.size, 1);
+  expire();
+  assert.equal(cfg.rpcQueue.length, 0);
+  assert.equal(cfg.rpcPending.size, 0);
+
+  const injector = new CdpCapsuleInjector({
+    hub: { privacy: { text: (value) => value } },
+    httpBridge: { dispatchApi: async () => { throw new Error('should not dispatch expired request'); } },
+  });
+  connectCapsuleWindow(injector, context);
+  t.after(() => injector.dispose());
+  const deliver = t.mock.method(overlay, 'deliverRpcResponses');
+  cfg.rpcQueue.push({ id: 'expired', method: 'POST', path: '/api/refresh', body: { conversationId: 'current' }, expiresAt: Date.now() - 1 });
+  await injector._drainRpcQueues();
+  const reply = deliver.mock.calls[0].arguments[0][0];
+  assert.equal(reply.ok, false);
+  assert.equal(reply.status, 408);
+});
+
 test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务或卸载后清除计时器', async (t) => {
   const { context, byId, tick, timers, stable, load } = createCapsuleWindow();
   let now = Date.now();
@@ -1217,6 +1726,7 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
       speed: { liveTokPerSec: 6.5, avgTokPerSec: 0, peakTokPerSec: 6.5 } },
   ];
   const history = [{ conversationId: 'conv-c', status: 'completed', finishedAt: new Date(now - 500).toISOString(), responsePreview: 'private reply' }];
+  const recentFailures = [{ conversationId: 'conv-c', status: 'interrupted', finishedAt: new Date(now - 750).toISOString(), error: 'bridge restarted' }];
   let activeJobs = jobs;
   const queries = [];
   const hub = {
@@ -1226,7 +1736,7 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
     resolveEffectiveParams: () => ({}),
     getState: async (args) => {
       queries.push(args);
-      return { settings, conversationStates: {}, configDefaults: {}, history, quota: null, activeJobs };
+      return { settings, conversationStates: {}, configDefaults: {}, history, recentFailures, quota: null, activeJobs };
     },
   };
   const injector = new CdpCapsuleInjector({ hub });
@@ -1245,6 +1755,8 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
   assert.equal(snapshot.activeJobs[1].conversationId, 'conv-b');
   assert.deepEqual(Object.keys(snapshot.history[0]).sort(), ['conversationId', 'finishedAt', 'status']);
   assert.equal(snapshot.history[0].conversationId, 'conv-c');
+  assert.equal(snapshot.recentFailures[0].status, 'interrupted');
+  assert.equal(snapshot.recentFailures[0].error, 'bridge restarted');
   assert.deepEqual([...timers.values()].sort(), [1500, 200]);
   assert.equal(label(), 'StepCode · step-5 · 12.0s · 58 tok/s');
   const refresh = shadow('cap-refresh');

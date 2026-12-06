@@ -6,6 +6,15 @@
   const CONFIG_KEY = '__AGYStepCodeBridgeConfig';
   const CAPSULE_ID = 'agy-stepcode-bridge-capsule';
   const PORTAL_ID = 'agy-stepcode-bridge-portal';
+  const QUOTA_WARN_PERCENT = 25;
+  const QUOTA_ERR_PERCENT = 10;
+  const phaseZhMap = {
+    starting: '准备中', connecting: '启动 CLI 握手中', starting_thread: '创建会话中',
+    resuming_thread: '恢复会话中', running_turn: '启动任务中', streaming: '实时输出',
+    thinking: '思考推理中', running_tool: '调用工具中', running_command: '运行命令中',
+    editing_files: '修改文件中', responding: '生成回复中', finalizing: '收尾统计中',
+    cancelling: '正在中止',
+  };
 
   const TOPBAR_SLOT_ID = 'agy-bridge-topbar-slot';
   const TOPBAR_SLOT_STYLE = 'margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding-right:8px;height:100%;flex-shrink:0;-webkit-app-region:no-drag;';
@@ -52,6 +61,7 @@
     quota: null,
     activeJobs: [],
     history: [],
+    recentFailures: [],
   };
   let stateReceivedAt = carryState?.snapshotAt ?? Date.now();
   let disposed = false;
@@ -59,8 +69,10 @@
   let liveTickTimer = null;
   let lastRenderSig = '';
   let openingSidebar = false;
+  let failedSidebarOpenFor;
   let refreshingQuota = false;
-  let failedQuotaRefreshFor;
+  let quotaRefreshFailure = null;
+  let lastGoodQuota = null;
   let currentTheme = 'dark';
   const pendingAccess = new Map();
   const acknowledgedAccess = new Map();
@@ -89,6 +101,14 @@
     return cid && Object.hasOwn(state.conversationStates || {}, cid) ? state.conversationStates[cid] : null;
   }
 
+  function quotaProviderForConversation(cid) {
+    const conv = getConvSummary(cid);
+    const eff = cid && state.stepcodeAccess?.conversationId === cid ? state.effectiveDefaults : null;
+    const model = eff?.model || conv?.effectiveModel || state.settings?.defaultModel || state.configDefaults?.model;
+    return eff?.provider || conv?.effectiveProvider
+      || (model?.includes('/') ? model.split('/')[0] : state.configDefaults?.defaultProvider);
+  }
+
   function isConversationEnabled(cid) {
     const conv = getConvSummary(cid);
     if (conv) return Boolean(conv.enabled);
@@ -103,7 +123,10 @@
 
   async function openRightSidebar() {
     if (openingSidebar) return;
+    const cid = getCurrentConversationId();
     openingSidebar = true;
+    failedSidebarOpenFor = undefined;
+    renderCapsule();
 
     const toggleSelector = '[data-testid="toggle-aux-sidebar"]';
     const pickerSelector = '[data-testid="side-panel-new-tab-view"]';
@@ -195,7 +218,11 @@
         }
       }
     } catch {} finally {
+      let visible = false;
+      try { visible = bridgeVisible(); } catch {}
+      if (!visible) failedSidebarOpenFor = cid;
       openingSidebar = false;
+      if (!disposed) renderCapsule();
     }
   }
 
@@ -236,6 +263,16 @@
     return n >= 10 ? String(Math.round(n)) : n.toFixed(1);
   }
 
+  function formatQuotaAmount(quota) {
+    const value = quota?.remaining ?? quota?.primary?.remaining;
+    if (value == null || !Number.isFinite(Number(value))) return '';
+    const currency = quota.currency || quota.primary?.currency;
+    if (!currency) return String(value);
+    try {
+      return new Intl.NumberFormat('zh-CN', { style: 'currency', currency, maximumFractionDigits: 4 }).format(value);
+    } catch { return `${value} ${currency}`; }
+  }
+
   function getLiveElapsedMs(job) {
     if (!job) return 0;
     if (Number.isFinite(job.durationMs)) {
@@ -271,10 +308,12 @@
       const id = `ov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const timer = setTimeout(() => {
         cfg.rpcPending.delete(id);
-        reject(new Error('Bridge request timeout'));
+        const index = cfg.rpcQueue.findIndex((req) => req?.id === id);
+        if (index !== -1) cfg.rpcQueue.splice(index, 1);
+        reject(new Error('请求已超时，请重试。'));
       }, 12_000);
       cfg.rpcPending.set(id, { timer, resolve, reject });
-      cfg.rpcQueue.push({ id, path, method, body });
+      cfg.rpcQueue.push({ id, path, method, body, expiresAt: Date.now() + 12_000 });
     });
   }
 
@@ -299,6 +338,8 @@
       --cb-accent-tag: #bae6fd;
       --cb-off: #e11d48;
       --cb-failed: #fb7185;
+      --cb-quota-warn: #fde68a; --cb-quota-warn-bg: #492e0d;
+      --cb-quota-err: #fecdd3; --cb-quota-err-bg: #581126;
     }
     .theme-light {
       color-scheme: light;
@@ -312,6 +353,8 @@
       --cb-accent-tag: #004acc;
       --cb-off: #dc2626;
       --cb-failed: #e87991;
+      --cb-quota-warn: #78350f; --cb-quota-warn-bg: #fef3c7;
+      --cb-quota-err: #9f1239; --cb-quota-err-bg: #ffe4e6;
     }
     .pill-wrap {
       height: 24px; border-radius: 999px; border: 1px solid var(--cb-border);
@@ -321,6 +364,7 @@
     .pill-wrap:hover, .pill-wrap.running { border-color: var(--cb-accent); }
     .pill-wrap.running { box-shadow: 0 0 0 2px var(--cb-accent-bg); }
     .pill-wrap.failed { border-color: var(--cb-failed); }
+    .pill-wrap.interrupted { border-color: var(--cb-quota-warn); }
     .pill-switch, .pill { font-family: inherit; line-height: 1; }
     .pill-switch {
       height: 100%; padding: 0 8px; font-size: 11px; font-weight: 700;
@@ -336,6 +380,7 @@
       background: transparent; color: var(--cb-text); cursor: pointer; user-select: none;
     }
     .pill:hover { background: var(--cb-bg-pill-hover); }
+    .pill[aria-busy="true"] { cursor: progress; }
     .pill-refresh {
       height: 100%; padding: 0 7px 0 5px; border: none;
       border-left: 1px solid color-mix(in srgb, var(--cb-border) 55%, transparent);
@@ -359,6 +404,20 @@
     }
     .pill-quota { color: var(--cb-muted); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
     .pill-quota:empty { display: none; }
+    .pill-quota.is-warn, .pill-quota.is-err { padding: 2px 5px; border-radius: 999px; }
+    .pill-quota.is-warn, .pill-quota.is-stale { color: var(--cb-quota-warn); background: var(--cb-quota-warn-bg); }
+    .pill-quota.is-err { color: var(--cb-quota-err); background: var(--cb-quota-err-bg); }
+    .pill-quota.is-stale { padding: 2px 5px; border-radius: 999px; }
+    .pill-count { color: var(--cb-accent-tag); font-variant-numeric: tabular-nums; }
+    @media (max-width: 1000px) {
+      .pill { gap: 4px; padding-inline: 6px; }
+      .pill-tag { display: none; }
+      #cap-label { max-width: 205px; overflow: hidden; text-overflow: ellipsis; }
+    }
+    @media (max-width: 760px) {
+      .pill-quota:not(.is-warn):not(.is-err):not(.is-stale) { display: none; }
+      #cap-label { max-width: 145px; }
+    }
   `;
 
   capsuleShadow.innerHTML = `<style>${CAPSULE_CSS}</style><div id="root"></div>`;
@@ -489,17 +548,25 @@
   async function refreshStepCodeQuota() {
     if (refreshingQuota) return;
     const cid = getCurrentConversationId();
+    const requestedProvider = quotaProviderForConversation(cid);
     refreshingQuota = true;
-    failedQuotaRefreshFor = undefined;
+    quotaRefreshFailure = null;
     renderCapsule();
     try {
       const res = await callViaCdp('/api/refresh', 'POST', { conversationId: cid });
       if (disposed || getCurrentConversationId() !== cid) return;
-      if (res?.quota) state.quota = res.quota;
+      const provider = quotaProviderForConversation(cid);
+      const responseProvider = res?.quota?.provider || res?.effectiveDefaults?.provider || requestedProvider;
+      if (provider && responseProvider && provider !== responseProvider) return;
+      if (res?.quota) {
+        state.quota = res.quota;
+        state.quotaConversationId = cid;
+        if (res.quota.error) quotaRefreshFailure = { cid, provider: responseProvider, at: res.quota.checkedAt ?? Date.now() };
+      }
       if (res?.effectiveDefaults) state.effectiveDefaults = res.effectiveDefaults;
       if (res?.configDefaults) state.configDefaults = res.configDefaults;
     } catch {
-      failedQuotaRefreshFor = cid;
+      if (!disposed && getCurrentConversationId() === cid) quotaRefreshFailure = { cid, provider: requestedProvider, at: Date.now() };
     } finally {
       refreshingQuota = false;
       if (!disposed) renderCapsule();
@@ -512,32 +579,68 @@
     const themeCls = currentTheme === 'light' ? 'theme-light' : 'theme-dark';
     const cid = getCurrentConversationId();
     const isOn = isConversationEnabled(cid);
-    const active = cid ? (state.activeJobs || []).find((j) => j.conversationId === cid) || null : null;
+    const myJobs = cid ? (state.activeJobs || []).filter((j) => j.conversationId === cid) : [];
+    const active = myJobs[0];
     const latestHist = cid ? (state.history || []).find((h) => h.conversationId === cid) : null;
     const conv = getConvSummary(cid);
     const eff = cid && state.stepcodeAccess?.conversationId === cid ? state.effectiveDefaults : null;
-    const mName = shortModel(active?.model || conv?.effectiveModel || eff?.model || state.settings?.defaultModel || state.configDefaults?.model || 'step-5');
-    const effort = active?.reasoningEffort || conv?.effectiveReasoningEffort || eff?.reasoningEffort || state.settings?.defaultReasoningEffort || state.configDefaults?.defaultThinkingLevel || 'max';
-    const quota = state.quota;
-    const remaining = quota?.primary?.remainingPercent;
-    const qText = quota?.available && quota.unlimited ? '无限'
-      : quota?.available && remaining != null ? `余 ${remaining}%` : '';
+    const selectedModel = eff?.model || conv?.effectiveModel || state.settings?.defaultModel || state.configDefaults?.model;
+    const model = active?.model || selectedModel || 'step-5';
+    const mName = shortModel(model);
+    const effort = active?.reasoningEffort || eff?.reasoningEffort || conv?.effectiveReasoningEffort || state.settings?.defaultReasoningEffort || state.configDefaults?.defaultThinkingLevel || 'max';
+    const provider = quotaProviderForConversation(cid);
+    const quota = (state.quotaConversationId !== undefined && state.quotaConversationId !== cid)
+      || (provider && state.quota?.provider && state.quota.provider !== provider) ? null : state.quota;
+    const failureForQuota = quotaRefreshFailure && quotaRefreshFailure.cid === cid
+      && (!quotaRefreshFailure.provider || quotaRefreshFailure.provider === (quota?.provider || provider));
+    const recovered = failureForQuota && quota?.available && !quota.error && !quota.stale && quota.checkedAt > quotaRefreshFailure.at;
+    if (recovered) quotaRefreshFailure = null;
+    const quotaStale = Boolean((failureForQuota && !recovered) || quota?.error || quota?.stale);
+    if (quota?.available && !quotaStale) lastGoodQuota = { cid, provider: quota.provider || provider, quota };
+    const displayQuota = quota?.available ? quota : quotaStale && lastGoodQuota?.cid === cid
+      && (!provider || lastGoodQuota.provider === provider) ? lastGoodQuota.quota : null;
+    const remaining = displayQuota?.primary?.remainingPercent;
+    const qText = displayQuota?.unlimited ? '无限' : remaining != null ? `余 ${remaining}%` : '';
+    const quotaLevel = remaining == null || displayQuota?.unlimited ? ''
+      : remaining <= QUOTA_ERR_PERCENT ? ' is-err' : remaining <= QUOTA_WARN_PERCENT ? ' is-warn' : '';
+    const quotaText = quotaStale ? [qText, '过期'].filter(Boolean).join(' · ') : qText;
 
     const liveSpeed = fmtTokPerSec(active?.liveTokPerSec);
-    const label = active
+    const liveLabel = active
       ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}${liveSpeed ? ` · ${liveSpeed} tok/s` : ''}`
       : `StepCode · ${mName}`;
-    const failureAge = Date.now() - Date.parse(latestHist?.finishedAt);
-    const recentFailure = latestHist?.status === 'failed' && failureAge >= 0 && failureAge < 30_000;
-    const statusClass = active ? ' running' : recentFailure ? ' failed' : '';
+    const sidebarOpenFailed = failedSidebarOpenFor === cid;
+    const label = openingSidebar ? '正在打开…' : liveLabel + (sidebarOpenFailed ? ' · 打开失败' : '');
+    const failure = cid ? (state.recentFailures || []).find((item) => item.conversationId === cid) || latestHist : null;
+    const failureAge = Date.now() - Date.parse(failure?.finishedAt);
+    const recentFailure = ['failed', 'interrupted'].includes(failure?.status) && failureAge >= 0 && failureAge < 30_000;
+    const statusClass = active ? ' running' : recentFailure ? ` ${failure.status}` : '';
 
     const pending = pendingAccess.has(cid);
-    const refreshTitle = failedQuotaRefreshFor === cid || quota?.error ? '额度刷新失败，点击重试' : '立即刷新 StepCode 剩余额度';
-    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${mName}|${effort}|${qText}|${refreshingQuota}|${refreshTitle}`;
+    const refreshTitle = quotaStale ? '额度数据已过期，点击重试' : '立即刷新 StepCode 剩余额度';
+    const modelProvider = (active && state.configDefaults?.defaultProvider) || provider;
+    const fullModel = active?.modelFullId || (modelProvider && !model.includes('/') ? `${modelProvider}/${model}` : model);
+    const amount = displayQuota?.unlimited ? '' : formatQuotaAmount(displayQuota);
+    const capTitle = [
+      sidebarOpenFailed ? '打开失败，可从右侧栏插件菜单进入 StepCode Bridge' : '点击直接打开右侧 StepCode Bridge 面板',
+      `模型 ${fullModel} · 思考档位 ${effort}`,
+      active && `阶段 ${phaseZhMap[active.phase] || active.phase || '执行中'}${myJobs.length > 1 ? ` · ${myJobs.length} 项任务` : ''}`,
+      active?.lastStep && `最近步骤 ${active.lastStep}`,
+      !active && recentFailure && `${failure.status === 'interrupted' ? '任务已中断' : '任务已失败'}${failure.error ? ` · ${failure.error}` : ''}`,
+      (qText || amount) && `额度 ${[qText, amount].filter(Boolean).join(' · ')}`,
+      quotaStale && '额度数据已过期，可点击刷新重试',
+    ].filter(Boolean).join('\n');
+    const sig = JSON.stringify([cid, themeCls, isOn, pending, statusClass, effort, quotaText, quotaLevel, quotaStale, refreshingQuota, myJobs.length]);
+    const updatePanelButton = () => {
+      const button = capsuleShadow.getElementById('cap-btn');
+      if (button?.getAttribute('title') !== capTitle) button?.setAttribute('title', capTitle);
+      if (button?.getAttribute('aria-busy') !== String(openingSidebar)) button?.setAttribute('aria-busy', String(openingSidebar));
+    };
     if (sig === lastRenderSig && capsuleRoot.firstChild) {
       // Preserve the buttons and their focus when only elapsed time or speed changes.
       const labelNode = capsuleShadow.getElementById('cap-label');
       if (labelNode && labelNode.textContent !== label) labelNode.textContent = label;
+      updatePanelButton();
       return;
     }
     lastRenderSig = sig;
@@ -548,14 +651,15 @@
           <button type="button" role="switch" aria-checked="${isOn}" aria-label="当前对话的 StepCode 开关" class="pill-switch ${isOn ? 'is-on' : ''}" id="cap-switch" ${pending ? 'disabled' : ''} title="${isOn ? '关闭当前对话的 StepCode 调用' : '开启当前对话的 StepCode 调用'}">
             <span>${isOn ? '● 开' : '○ 关'}</span>
           </button>
-          <button type="button" class="pill" id="cap-btn" title="点击直接打开右侧 StepCode Bridge 面板">
+          <button type="button" class="pill" id="cap-btn" title="${esc(capTitle)}" aria-busy="${openingSidebar}">
             <svg class="brand-icon${active ? ' running' : ''}" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="11.6" fill="#000000" stroke="rgba(255,255,255,0.28)" stroke-width="0.7"/>
               <path fill="#FFFFFF" d="M8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z"/>
             </svg>
             <span id="cap-label">${esc(label)}</span>
             <span class="pill-tag">${esc(effort)}</span>
-            <span class="pill-quota">${esc(qText)}</span>
+            <span class="pill-quota${quotaLevel}${quotaStale ? ' is-stale' : ''}">${esc(quotaText)}</span>
+            ${myJobs.length > 1 ? `<span class="pill-count" aria-label="另有 ${myJobs.length - 1} 项运行中">+${myJobs.length - 1}</span>` : ''}
           </button>
           <button type="button" class="pill-refresh ${refreshingQuota ? 'is-spinning' : ''}" id="cap-refresh" ${refreshingQuota ? 'disabled' : ''} title="${refreshTitle}" aria-label="刷新额度" aria-busy="${refreshingQuota}">
             <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -566,6 +670,7 @@
         </div>
       </div>
     `;
+    updatePanelButton();
     capsuleShadow.getElementById('cap-switch')?.addEventListener('click', (e) => {
       e.stopPropagation();
       void toggleStepCodeAccess();
@@ -605,7 +710,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.2.1',
+    version: cfg.version || '1.3.0',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {

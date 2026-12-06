@@ -8,14 +8,19 @@ if (!home || home !== process.env.STEPCODE_HOME) throw new Error('An isolated te
 const args = process.argv.slice(2);
 const log = (op, extra) => appendFileSync(join(home, 'events.jsonl'), JSON.stringify({ pid: process.pid, op, ...extra }) + '\n');
 log('launch', { flags: args, preset: process.env.STEP_PERMISSION_PRESET, approval: process.env.STEP_APPROVAL_MODE, nonInteractive: process.env.STEP_NON_INTERACTIVE_APPROVAL });
-let session, model, level, turn;
+let session, model, level, turn, statsDelay = 0;
 const dialogs = new Map();
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\r\n');
 const response = (req, data = {}) => send({ type: 'response', id: req.id, command: req.type, success: true, data });
 const save = () => writeFileSync(session.file, JSON.stringify(session), 'utf8');
+const emptyStats = () => ({
+  tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  cost: 0,
+  contextUsage: { tokens: 0, contextWindow: 1_000_000, percent: 0 },
+});
 const reset = (messages = []) => {
   const id = randomUUID();
-  session = { id, file: join(home, id + '.jsonl'), messages: [...messages] };
+  session = { id, file: join(home, id + '.jsonl'), messages: [...messages], stats: emptyStats() };
   save();
 };
 reset();
@@ -35,6 +40,16 @@ function finish(text, reason = 'stop', failure) {
   const msg = assistant(text, reason);
   if (reason === 'error') msg.errorMessage = process.env.STEP_TEST_PRIVATE;
   session.messages.push(msg);
+  session.stats ||= emptyStats();
+  session.stats.tokens.input += 12;
+  session.stats.tokens.output += 4;
+  session.stats.tokens.total += 16;
+  session.stats.cost += 0.1;
+  session.stats.contextUsage = {
+    tokens: session.stats.tokens.total,
+    contextWindow: 1_000_000,
+    percent: session.stats.tokens.total / 1_000_000 * 100,
+  };
   save();
   if (!turn.fallback) send({ type: 'message_end', message: msg });
   send({ type: 'agent_end', messageCount: 1, willRetry: false });
@@ -44,11 +59,17 @@ function finish(text, reason = 'stop', failure) {
 
 async function prompt(req) {
   const message = req.message;
+  const phaseMode = message.includes('[phase]');
+  const pause = (ms) => phaseMode ? delay(ms) : Promise.resolve();
   session.messages.push({ role: 'user', content: message });
   turn = { message, fallback: message.includes('[fallback]') };
   response(req);
   send({ type: 'agent_start' });
   send({ type: 'message_start', message: { role: 'assistant' } });
+  if (phaseMode) {
+    send({ type: 'extension_ui_request', id: randomUUID(), method: 'setStatus', statusText: '' });
+    await pause(60);
+  }
   const confirm = await ask('confirm', {});
   if (!turn) return;
   const choice = await ask('select', { options: ['Deny','Allow once'] });
@@ -60,16 +81,20 @@ async function prompt(req) {
   }
   send({ type: 'extension_ui_request', id: randomUUID(), method: 'notify', message: 'ready' });
   const delta = (type, value) => send({ type: 'message_update', assistantMessageEvent: { type, delta: value } });
+  await pause(80);
   delta('thinking_delta', '检查中');
+  await pause(80);
   if (!turn.fallback) {
     const line = Buffer.from(JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '流\u2028式\u2029示例' } }) + '\n');
     const cut = line.indexOf(Buffer.from('流')) + 1;
     process.stdout.write(line.subarray(0, cut));
     process.stdout.write(line.subarray(cut));
   }
+  await pause(80);
   delta('toolcall_delta', '{"path":"sample.txt"}');
   send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', id: 'tool-1', toolName: 'read' } });
   send({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'tool-1', args: { path: 'sample.txt' } });
+  await pause(80);
   send({ type: 'tool_execution_update', toolName: 'read', toolCallId: 'tool-1', partialResult: { content: [{ type: 'text', text: 'partial' }] } });
   send({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'tool-1', result: { content: [{ type: 'text', text: 'done' }] } });
   log('stream-ready', { model, level, confirmed: confirm.confirmed, answer: choice.value, cancelled: choice.cancelled, file: session.file, message });
@@ -81,6 +106,8 @@ async function prompt(req) {
     appendFileSync(join(process.cwd(), 'sample.txt'), '\nupdated by StepCode\n');
     send({ type: 'tool_execution_end', toolName: 'edit', toolCallId: randomUUID(), result: { content: [{ type: 'text', text: 'updated' }] } });
   }
+  if (message.includes('[untracked]')) writeFileSync(join(process.cwd(), 'untracked.txt'), 'x'.repeat(10_000));
+  if (phaseMode) statsDelay = 120;
   finish(`完成\u2028${model.modelId} ${level}\n${message}`);
 }
 
@@ -112,8 +139,16 @@ async function handle(req) {
     case 'clear_queue': return response(req);
     case 'abort': response(req); finish('已停止', 'aborted'); return;
     case 'get_last_assistant_text': return response(req, { text: session.messages.at(-1)?.content?.[0]?.text });
-    case 'get_session_stats': return response(req, { sessionId: session.id, sessionFile: session.file, tokens: { input: 12, output: 4, total: 16 },
-      cost: 0.1, contextUsage: { tokens: 16, contextWindow: 131072 } });
+    case 'get_session_stats': {
+      if (statsDelay) {
+        const wait = statsDelay;
+        statsDelay = 0;
+        await delay(wait);
+      }
+      session.stats ||= emptyStats();
+      return response(req, { sessionId: session.id, sessionFile: session.file,
+        tokens: session.stats.tokens, cost: session.stats.cost, contextUsage: session.stats.contextUsage });
+    }
     default: send({ type: 'response', id: req.id, success: false, error: 'unsupported command' });
   }
 }
