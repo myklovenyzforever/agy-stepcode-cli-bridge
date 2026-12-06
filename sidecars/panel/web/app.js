@@ -310,6 +310,33 @@ function jobSpeed(job) {
   return job?.speed || {};
 }
 
+function tokenUsageSummary(tu) {
+  const inputTokens = Math.max(0, Number(tu?.inputTokens) || 0);
+  const outputTokens = Math.max(0, Number(tu?.outputTokens) || 0);
+  const cachedInputTokens = Math.max(0, Number(tu?.cachedInputTokens) || 0);
+  const cacheWriteTokens = Math.max(0, Number(tu?.cacheWriteTokens) || 0);
+  const summedTotal = inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens;
+  const providedTotal = Number(tu?.totalTokens);
+  const totalTokens = Number.isFinite(providedTotal) && providedTotal > 0 ? providedTotal : summedTotal;
+  const inputIncludesCache = cachedInputTokens > 0 && inputTokens >= cachedInputTokens && totalTokens > 0
+    && Math.abs(inputTokens + outputTokens - totalTokens)
+      < Math.abs(inputTokens + cachedInputTokens + cacheWriteTokens + outputTokens - totalTokens);
+  const totalInputTokens = inputIncludesCache ? inputTokens : inputTokens + cachedInputTokens + cacheWriteTokens;
+  const uncachedInputTokens = inputIncludesCache ? Math.max(0, inputTokens - cachedInputTokens) : inputTokens;
+  const cacheHitPercent = totalInputTokens > 0
+    ? Math.min(100, Math.max(0, cachedInputTokens / totalInputTokens * 100))
+    : 0;
+  return { inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, totalTokens, totalInputTokens, uncachedInputTokens, cacheHitPercent };
+}
+
+function fmtCachePercent(value) {
+  const pct = Number(value);
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  if (pct >= 100) return '100%';
+  if (pct < 0.1) return '<0.1%';
+  return `${Number(pct.toFixed(1))}%`;
+}
+
 function showToast(msg) {
   const box = document.getElementById('toast-box');
   if (!box) return;
@@ -718,13 +745,19 @@ async function refreshPanelQuota(event) {
 function renderQuotaCardHtml() {
   const q = state.quota || {};
   const rem = Number(q.primary?.remainingPercent) || 0;
-  const stats = [['调用', q.totalCalls], ['Tokens', q.totalTokens], ['推理 Tokens', q.reasoningTokens], ['缓存读取', q.cacheReadTokens]];
+  const quotaCachePercent = q.cacheReadTokens != null && Number(q.totalTokens) > 0
+    ? fmtCachePercent(Number(q.cacheReadTokens) / Number(q.totalTokens) * 100)
+    : '';
+  const stats = [
+    ['调用', q.totalCalls, ''], ['Tokens', q.totalTokens, ''], ['推理 Tokens', q.reasoningTokens, ''],
+    ['缓存读取', q.cacheReadTokens, quotaCachePercent ? ` (${esc(quotaCachePercent)})` : ''],
+  ];
   return `<section class="card">
     <div class="card-head"><span class="card-title">费用与额度</span><button class="btn" type="button" id="refresh-quota">刷新额度</button></div>
     ${q.available ? `<div class="quota-balance"><strong>${q.unlimited ? 'Unlimited' : rem + '%'}</strong>
       <span>${q.unlimited ? '已用 ' + esc(money(q.used, q.currency)) : esc(money(q.remaining, q.currency)) + ' / ' + esc(money(q.total, q.currency))}</span></div>
       <div class="q-bar"><div class="q-fill" style="width:${rem}%"></div></div>
-      <div class="quota-stats">${stats.filter(([,v]) => v != null).map(([label,v]) => `<span>${label} <b>${Number(v).toLocaleString('zh-CN')}</b></span>`).join('')}</div>
+      <div class="quota-stats">${stats.filter(([,v]) => v != null).map(([label,v,suffix]) => `<span>${label} <b>${Number(v).toLocaleString('zh-CN')}</b>${suffix}</span>`).join('')}</div>
       ${q.poolName ? `<div class="muted">${esc(q.poolName)} · ${esc(q.periodKey || 'total')}</div>` : ''}` :
       `<div class="muted">${esc(q.error || (q.pending ? '正在查询费用端点…' : '当前费用端点未提供额度。'))}</div>`}
   </section>`;
@@ -790,6 +823,10 @@ function renderJobInspectorHtml(job, emptyMessage) {
   const phaseZh = phaseZhMap[job.phase] || job.phase || statusZh;
   const replyText = job.responseText || job.liveText || job.error || '等待 StepCode 响应...';
   const tu = job.tokenUsage;
+  const tokenSummary = tu ? tokenUsageSummary(tu) : null;
+  const tokenTitle = tokenSummary
+    ? `未命中输入 ${tokenSummary.uncachedInputTokens.toLocaleString('zh-CN')} · 缓存命中 ${tokenSummary.cachedInputTokens.toLocaleString('zh-CN')}${tokenSummary.cacheWriteTokens > 0 ? ` · 缓存写入 ${tokenSummary.cacheWriteTokens.toLocaleString('zh-CN')}` : ''}`
+    : '';
   const speed = jobSpeed(job);
   const liveTokPerSec = Number(speed.liveTokPerSec) || 0;
   const avgTokPerSec = Number(speed.avgTokPerSec) || 0;
@@ -839,7 +876,7 @@ function renderJobInspectorHtml(job, emptyMessage) {
 
       <div class="muted">
         工作目录：<code>${esc(job.cwd || '-')}</code> · 会话线程：<code>${esc(job.threadId || '生成中')}</code>
-        ${tu ? ` · Tokens: 输入 ${Number(tu.inputTokens)} (缓存 ${Number(tu.cachedInputTokens)}) / 输出 ${Number(tu.outputTokens)} · 总计 ${Number(tu.totalTokens)}${avgTokPerSec > 0 ? ` · ⚡ 均速 ${fmtTokPerSec(avgTokPerSec, true)} tok/s` : ''}` : ''}
+        ${tu ? ` · <span class="token-usage" title="${esc(tokenTitle)}">Tokens: 输入 ${tokenSummary.totalInputTokens} (缓存 ${esc(fmtCachePercent(tokenSummary.cacheHitPercent))}) / 输出 ${tokenSummary.outputTokens} · 总计 ${tokenSummary.totalTokens}${avgTokPerSec > 0 ? ` · ⚡ 均速 ${fmtTokPerSec(avgTokPerSec, true)} tok/s` : ''}</span>` : ''}
       </div>
 
       ${job.status === 'running' ? `

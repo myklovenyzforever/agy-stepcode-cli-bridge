@@ -605,7 +605,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.2.0',
+    version: cfg.version || '1.2.1',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {

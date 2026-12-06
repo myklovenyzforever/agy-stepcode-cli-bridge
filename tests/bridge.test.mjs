@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir } from '../lib/paths.mjs';
 import { fetchStepCodeQuota, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
-import { estimateOutputTokens, JobRunner, OutputSpeedTracker } from '../lib/job-runner.mjs';
+import { estimateOutputTokens, JobRunner, normalizeTokenUsage, OutputSpeedTracker } from '../lib/job-runner.mjs';
 import { BridgeStore } from '../lib/store.mjs';
 import { readFileSlice } from '../lib/file-tools.mjs';
 import { LoopbackSocket } from '../lib/cdp-socket.mjs';
@@ -161,7 +161,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.2.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.2.1'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -305,6 +305,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(result.status, 'completed'); assert.equal(result.model, 'step-5'); assert.equal(result.reasoningEffort, 'max');
     assert.match(result.response, /完成\u2028step-5 max/); assert.match(result.response, /2: beta\n3: 丙/); assert.doesNotMatch(result.response, /1: alpha/);
     assert.equal(result.tokenUsage.totalTokens, 16); assert.equal(result.tokenUsage.cost, 0.1); assert.equal(result.tokenUsage.contextUsage.tokens, 16);
+    assert.equal(result.tokenUsage.totalInputTokens, 12); assert.equal(result.tokenUsage.cacheHitPercent, 0);
     assert.deepEqual(Object.keys(result.speed).sort(), ['avgTokPerSec', 'liveTokPerSec', 'peakTokPerSec']);
     assert.equal(result.speed.liveTokPerSec, 0); assert.ok(result.speed.avgTokPerSec > 0);
     thread = result.threadId;
@@ -479,6 +480,28 @@ test('流式测速覆盖 toolcall_delta，并防尖峰、空闲归零、计算�
     type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', delta: '{"path":"sample.txt"}' },
   });
   assert.ok(updates.some((patch) => patch.speed?.liveTokPerSec > 0));
+});
+
+test('Token 用量兼容 StepCode 分离口径与 OpenAI 包含口径', () => {
+  const separated = normalizeTokenUsage({ input: 738388, cacheRead: 24478720, cacheWrite: 0, output: 80042, total: 25297150 });
+  assert.equal(separated.inputTokens, 738388);
+  assert.equal(separated.totalInputTokens, 25217108);
+  assert.equal(separated.totalTokens, 25297150);
+  assert.ok(Math.abs(separated.cacheHitPercent - 97.07187675922235) < 1e-9);
+
+  const inclusive = normalizeTokenUsage({ input: 100, cacheRead: 80, cacheWrite: 0, output: 20, total: 120 });
+  assert.equal(inclusive.totalInputTokens, 100);
+  assert.equal(inclusive.cacheHitPercent, 80);
+
+  const zero = normalizeTokenUsage({ input: 100, cacheRead: 0, output: 20, total: 120 });
+  assert.equal(zero.cacheHitPercent, 0);
+
+  const fallback = normalizeTokenUsage({ input: 100, cacheRead: 20, cacheWrite: 5, output: 10 });
+  assert.equal(fallback.totalTokens, 135);
+  assert.equal(fallback.totalInputTokens, 125);
+
+  const full = normalizeTokenUsage({ input: 0, cacheRead: 100, output: 10, total: 110 });
+  assert.equal(full.cacheHitPercent, 100);
 });
 
 test('BridgeStore 空闲读取归零并持久化完成速度', (t) => {
@@ -1118,6 +1141,66 @@ test('右侧面板展示实时、均速、峰值与历史速度', async () => {
   await until(() => getElementById('top-sub').textContent.includes('空闲'));
   await until(() => getElementById('mon-inspector-slot').innerHTML.includes('⚡ 均速 52.0 tok/s'));
   assert.match(getElementById('mon-inspector-slot').innerHTML, /峰值 61 tok\/s/);
+});
+
+test('任务详情兼容旧历史 Token 记录并格式化缓存百分比', async () => {
+  const cid = 'panel-cache';
+  const job = {
+    jobId: 'cache-job', conversationId: cid, status: 'completed', phase: 'completed',
+    model: 'step-5', reasoningEffort: 'max', durationMs: 1000, updatedAt: new Date().toISOString(),
+    prompt: 'cache', responseText: 'done',
+    tokenUsage: { inputTokens: 738388, cachedInputTokens: 24478720, cacheWriteTokens: 0, outputTokens: 80042, totalTokens: 25297150 },
+  };
+  const state = {
+    settings: { uiTheme: 'light' }, conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [job], activeJobs: [], history: [job],
+    conversationGroups: [{ conversationId: cid, state: { conversationId: cid, title: 'Cache' },
+      activeJobs: [], history: [job], historyCount: 1, updatedAt: Date.now() }],
+  };
+  const { getElementById, poll } = createSidecarWindow(cid, async (path) => {
+    if (path.startsWith('/api/job?')) return Response.json({ job });
+    assert.match(path, /\/api\/state\?/);
+    return Response.json(state);
+  });
+  const inspector = () => getElementById('mon-inspector-slot')?.innerHTML || '';
+
+  await until(() => inspector().includes('缓存 97.1%'));
+  assert.match(inspector(), /Tokens: 输入 25217108 \(缓存 97\.1%\) \/ 输出 80042 · 总计 25297150/);
+  assert.match(inspector(), /title="未命中输入 738,388 · 缓存命中 24,478,720"/);
+
+  job.tokenUsage = { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 20, totalTokens: 120 };
+  job.updatedAt = new Date(Date.now() + 1000).toISOString();
+  poll();
+  await until(() => inspector().includes('缓存 0%'));
+
+  job.tokenUsage = { inputTokens: 2000, cachedInputTokens: 1, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 2001 };
+  job.updatedAt = new Date(Date.now() + 2000).toISOString();
+  poll();
+  await until(() => inspector().includes('缓存 &lt;0.1%'));
+
+  job.tokenUsage = { inputTokens: 0, cachedInputTokens: 100, cacheWriteTokens: 0, outputTokens: 10, totalTokens: 110 };
+  job.updatedAt = new Date(Date.now() + 3000).toISOString();
+  poll();
+  await until(() => inspector().includes('缓存 100%'));
+});
+
+test('费用与额度卡片显示缓存读取占比', async () => {
+  const cid = 'panel-quota';
+  const state = {
+    settings: { uiTheme: 'light' }, conversationId: cid, conversationActiveJobs: [], conversationHistory: [],
+    quota: { available: true, currency: 'CNY', remaining: 90, total: 100, primary: { remainingPercent: 90 },
+      totalCalls: 7, totalTokens: 1000, reasoningTokens: 4, cacheReadTokens: 922 },
+  };
+  const { getElementById } = createSidecarWindow(cid, async (path) => {
+    assert.match(path, /\/api\/state\?/);
+    return Response.json(state);
+  });
+  await until(() => getElementById('mon-control-slot'));
+  const event = new Event('click');
+  Object.defineProperty(event, 'target', { value: { closest: () => ({ getAttribute: () => 'settings' }) } });
+  getElementById('tab-nav').dispatchEvent(event);
+  await until(() => getElementById('refresh-quota'));
+  assert.match(getElementById('tab-content').innerHTML, /缓存读取 <b>922<\/b> \(92\.2%\)/);
 });
 
 test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务或卸载后清除计时器', async (t) => {
