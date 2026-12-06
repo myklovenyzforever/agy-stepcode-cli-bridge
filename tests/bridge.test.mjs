@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir } from '../lib/paths.mjs';
 import { fetchStepCodeQuota, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
+import { estimateOutputTokens, JobRunner, OutputSpeedTracker } from '../lib/job-runner.mjs';
+import { BridgeStore } from '../lib/store.mjs';
 import { readFileSlice } from '../lib/file-tools.mjs';
 import { LoopbackSocket } from '../lib/cdp-socket.mjs';
 import { CdpCapsuleInjector } from '../lib/cdp-injector.mjs';
@@ -159,7 +161,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.1.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.2.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -303,6 +305,8 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(result.status, 'completed'); assert.equal(result.model, 'step-5'); assert.equal(result.reasoningEffort, 'max');
     assert.match(result.response, /完成\u2028step-5 max/); assert.match(result.response, /2: beta\n3: 丙/); assert.doesNotMatch(result.response, /1: alpha/);
     assert.equal(result.tokenUsage.totalTokens, 16); assert.equal(result.tokenUsage.cost, 0.1); assert.equal(result.tokenUsage.contextUsage.tokens, 16);
+    assert.deepEqual(Object.keys(result.speed).sort(), ['avgTokPerSec', 'liveTokPerSec', 'peakTokPerSec']);
+    assert.equal(result.speed.liveTokPerSec, 0); assert.ok(result.speed.avgTokPerSec > 0);
     thread = result.threadId;
     const record = json(files.threadsFile)[thread];
     assert.equal(record.cwd, work); assert.ok(existsSync(record.sessionFile));
@@ -314,6 +318,8 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     const detail = (await api('/api/job?id=' + result.jobId)).job;
     assert.ok(detail.steps.some((s) => s.label === 'read' && s.detail === 'done'));
     assert.equal(detail.reasoningBuffer, '已检查');
+    assert.deepEqual(detail.speed, result.speed);
+    assert.deepEqual(json(join(files.jobsDir, result.jobId + '.json')).speed, result.speed);
     await api('/api/settings', { conversationId: cid, conversationState: { model: 'other/small', reasoningEffort: 'max' } });
     const cost = await peer.ok('stepcode_models', { conversationId: cid, forceRefresh: true });
     assert.equal(cost.providerConfig.provider, 'other'); assert.equal(received, 'Bearer ' + envKey);
@@ -338,6 +344,8 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     const live = await peer.ok('stepcode_wait', { conversationId: cid, jobId: a.jobId, waitSec: 0 });
     assert.equal(live.status, 'running'); assert.match(live.livePreview, /流\u2028式\u2029示例/);
     assert.equal(live.reasoningPreview, '检查中');
+    assert.deepEqual(Object.keys(live.speed).sort(), ['avgTokPerSec', 'liveTokPerSec', 'peakTokPerSec']);
+    assert.ok(Number.isFinite(live.speed.liveTokPerSec));
     const [steered,cancelled] = await Promise.all([
       peer.ok('stepcode_wait', { conversationId: cid, jobId: a.jobId, steer: '继续检查', waitSec: 6 }),
       other.ok('stepcode_wait', { conversationId: cid, jobId: b.jobId, cancel: true, waitSec: 6 }),
@@ -433,6 +441,64 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     const disabled = await peer.tool('stepcode_wait', { jobId: a.jobId, conversationId: cid });
     assert.ok(disabled.isError); assert.match(disabled.content[0].text, /STEPCODE_DISABLED/);
   });
+});
+
+test('流式测速覆盖 toolcall_delta，并防尖峰、空闲归零、计算均速峰值', () => {
+  assert.equal(estimateOutputTokens('你好abcd'), 3);
+  const tracker = new OutputSpeedTracker();
+  tracker.startMessage(0);
+  const first = tracker.addDelta('hello', 0);
+  assert.ok(first.liveTokPerSec > 0 && first.liveTokPerSec < 10);
+  assert.equal(first.peakTokPerSec, 0);
+  assert.equal(tracker.addDelta('你'.repeat(10), 100).peakTokPerSec, 0);
+  assert.equal(tracker.addDelta('好'.repeat(10), 200).peakTokPerSec, 0);
+  const peaked = tracker.addDelta('a'.repeat(40), 400);
+  assert.ok(peaked.peakTokPerSec > 0);
+  assert.equal(tracker.speed(3401).liveTokPerSec, 0);
+  assert.equal(tracker.endMessage({ output: 120 }, 1000).avgTokPerSec, 120);
+  assert.deepEqual(tracker.finish({ outputTokens: 999, durationMs: 5000, now: 1000 }), {
+    liveTokPerSec: 0, avgTokPerSec: 120, peakTokPerSec: peaked.peakTokPerSec,
+  });
+
+  const estimated = new OutputSpeedTracker();
+  estimated.startMessage(0);
+  estimated.addDelta('a'.repeat(40), 0);
+  estimated.endMessage({}, 400);
+  assert.equal(estimated.finish({ durationMs: 9999, now: 400 }).avgTokPerSec, 25);
+
+  const updates = [];
+  const store = {
+    touchActiveJob() {},
+    updateActiveJob(_id, patch) { updates.push(patch); },
+    appendLiveDelta() {},
+    upsertStep() {},
+  };
+  const runner = new JobRunner({ store });
+  const rt = { jobId: 'toolcall-speed', speedTracker: new OutputSpeedTracker() };
+  runner.event(rt, { index: 0, live: '', thinking: '', finalText: '' }, {
+    type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', delta: '{"path":"sample.txt"}' },
+  });
+  assert.ok(updates.some((patch) => patch.speed?.liveTokPerSec > 0));
+});
+
+test('BridgeStore 空闲读取归零并持久化完成速度', (t) => {
+  const root = temp();
+  t.after(() => removeTemp(root));
+  const store = new BridgeStore(root);
+  store.createJob({ jobId: 'speed-job', prompt: 'speed', cwd: root, conversationId: 'conv-speed' });
+  store.updateActiveJob('speed-job', {
+    speed: { liveTokPerSec: 58.4, avgTokPerSec: 52, peakTokPerSec: 61.2 },
+    lastStreamMono: Date.now() - 3001, genDurationMs: 1000,
+  });
+  assert.equal(store.getActiveJob('speed-job').speed.liveTokPerSec, 0);
+  assert.equal(store.listActiveJobs()[0].speed.liveTokPerSec, 0);
+  const archived = store.finishJob('speed-job', {
+    status: 'completed', tokenUsage: { outputTokens: 120 },
+    speed: { liveTokPerSec: 58.4, avgTokPerSec: 120, peakTokPerSec: 61.2 }, genDurationMs: 1000,
+  });
+  assert.deepEqual(archived.speed, { liveTokPerSec: 0, avgTokPerSec: 120, peakTokPerSec: 61.2 });
+  assert.deepEqual(json(join(store.paths.jobsDir, 'speed-job.json')).speed, archived.speed);
+  assert.deepEqual(store.listConversationHistory('conv-speed')[0].speed, archived.speed);
 });
 
 test('独立路径、两级 CLI 回退和超大 UTF-16LE 文件的准确行号', (t) => {
@@ -996,6 +1062,64 @@ test('侧栏顶栏显示三个标签与刷新，闪电显示连接结果，主�
   assert.deepEqual(posts.at(-1), { path: '/api/settings', body: { settings: { uiTheme: 'dark' } } });
 });
 
+test('右侧面板展示实时、均速、峰值与历史速度', async () => {
+  const cid = 'panel-speed';
+  const activeJob = {
+    jobId: 'active-speed', conversationId: cid, status: 'running', phase: 'streaming',
+    model: 'step-5', reasoningEffort: 'max', sandbox: 'workspace-write', durationMs: 18000,
+    updatedAt: new Date().toISOString(), prompt: 'speed', liveText: 'streaming',
+    speed: { liveTokPerSec: 58.4, avgTokPerSec: 52, peakTokPerSec: 61.2 },
+    tokenUsage: { inputTokens: 10, cachedInputTokens: 2, outputTokens: 100, totalTokens: 110 },
+  };
+  const historyJob = {
+    ...activeJob, jobId: 'done-speed', status: 'completed', phase: 'completed', durationMs: 20000,
+    finishedAt: new Date().toISOString(), speed: { liveTokPerSec: 0, avgTokPerSec: 52, peakTokPerSec: 61.2 },
+  };
+  const state = {
+    settings: { uiTheme: 'light' }, models: [], diagnostics: { connected: true },
+    effectiveDefaults: { model: 'step-5', reasoningEffort: 'max' }, conversationId: cid,
+    conversationActiveJobs: [activeJob], conversationHistory: [historyJob],
+    activeJobs: [activeJob], history: [historyJob],
+    conversationGroups: [{ conversationId: cid, state: { conversationId: cid, title: 'Speed' },
+      activeJobs: [activeJob], history: [historyJob], historyCount: 1, updatedAt: Date.now() }],
+  };
+  const { getElementById, poll } = createSidecarWindow(cid, async (path) => {
+    if (path.startsWith('/api/job?')) return Response.json({ job: path.includes('done-speed') ? historyJob : activeJob });
+    assert.match(path, /\/api\/state\?/);
+    return Response.json(state);
+  });
+  const clickTab = (tab) => {
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', { value: { closest: () => ({ getAttribute: () => tab }) } });
+    getElementById('tab-nav').dispatchEvent(event);
+  };
+
+  await until(() => getElementById('mon-active-slot')?.innerHTML.includes('58 tok/s'));
+  assert.match(getElementById('top-sub').textContent, /运行中 1 项 · ⚡ 58 tok\/s/);
+  assert.match(getElementById('mon-active-slot').innerHTML, /⚡ 58 tok\/s/);
+  await until(() => getElementById('mon-inspector-slot').innerHTML.includes('58.4 tok/s'));
+  assert.match(getElementById('mon-inspector-slot').innerHTML, /均速 52\.0 tok\/s/);
+
+  activeJob.speed.liveTokPerSec = 6.5;
+  activeJob.updatedAt = new Date(Date.now() + 1000).toISOString();
+  poll();
+  await until(() => getElementById('top-sub').textContent.includes('6.5 tok/s'));
+  await until(() => getElementById('mon-inspector-slot').innerHTML.includes('6.5 tok/s'));
+
+  clickTab('history');
+  await until(() => getElementById('hist-list-slot')?.innerHTML.includes('52 tok/s'));
+  assert.match(getElementById('hist-list-slot').innerHTML, /⚡ 6\.5 tok\/s/);
+  assert.match(getElementById('hist-list-slot').innerHTML, /52 tok\/s/);
+
+  state.conversationActiveJobs = [];
+  state.activeJobs = [];
+  state.conversationGroups[0].activeJobs = [];
+  clickTab('monitor');
+  await until(() => getElementById('top-sub').textContent.includes('空闲'));
+  await until(() => getElementById('mon-inspector-slot').innerHTML.includes('⚡ 均速 52.0 tok/s'));
+  assert.match(getElementById('mon-inspector-slot').innerHTML, /峰值 61 tok\/s/);
+});
+
 test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务或卸载后清除计时器', async (t) => {
   const { context, byId, tick, timers, stable, load } = createCapsuleWindow();
   let now = Date.now();
@@ -1005,8 +1129,9 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
   const startedAt = new Date(now - 3000).toISOString();
   const jobs = [
     { jobId: 'a', conversationId: 'conv-a', model: 'stepfun/step-5', reasoningEffort: 'max', createdAt: new Date(now - 12000).toISOString(),
-      durationMs: 12000, prompt: 'private task details' },
-    { jobId: 'b', conversationId: 'conv-b', model: 'stepfun/step-5', reasoningEffort: 'low', startedAt, durationMs: 3000 },
+      durationMs: 12000, prompt: 'private task details', speed: { liveTokPerSec: 58.4, avgTokPerSec: 52, peakTokPerSec: 61.2 } },
+    { jobId: 'b', conversationId: 'conv-b', model: 'stepfun/step-5', reasoningEffort: 'low', startedAt, durationMs: 3000,
+      speed: { liveTokPerSec: 6.5, avgTokPerSec: 0, peakTokPerSec: 6.5 } },
   ];
   const history = [{ conversationId: 'conv-c', status: 'completed', finishedAt: new Date(now - 500).toISOString(), responsePreview: 'private reply' }];
   let activeJobs = jobs;
@@ -1032,41 +1157,47 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
   const label = () => shadow('cap-label').textContent;
   const snapshot = context.window.__AGYStepCodeBridgeOverlay.getState();
   assert.ok(Number.isFinite(snapshot.snapshotAt));
-  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['conversationId', 'durationMs', 'jobId', 'model', 'reasoningEffort', 'startedAt']);
+  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'liveTokPerSec', 'model', 'reasoningEffort', 'startedAt']);
   assert.equal(snapshot.activeJobs[0].startedAt, jobs[0].createdAt);
   assert.equal(snapshot.activeJobs[1].conversationId, 'conv-b');
   assert.deepEqual(Object.keys(snapshot.history[0]).sort(), ['conversationId', 'finishedAt', 'status']);
   assert.equal(snapshot.history[0].conversationId, 'conv-c');
   assert.deepEqual([...timers.values()].sort(), [1500, 200]);
-  assert.equal(label(), 'StepCode · step-5 · 12.0s');
+  assert.equal(label(), 'StepCode · step-5 · 12.0s · 58 tok/s');
   const refresh = shadow('cap-refresh');
   now += 200;
   tick(200);
-  assert.equal(label(), 'StepCode · step-5 · 12.2s');
+  assert.equal(label(), 'StepCode · step-5 · 12.2s · 58 tok/s');
   assert.equal(shadow('cap-refresh'), refresh);
   context.location.pathname = '/c/conv-b';
   context.window.navigation.dispatchEvent(new Event('currententrychange'));
-  assert.equal(label(), 'StepCode · step-5 · 3.2s');
+  assert.equal(label(), 'StepCode · step-5 · 3.2s · 6.5 tok/s');
   now += 400;
   tick(200);
-  assert.equal(label(), 'StepCode · step-5 · 3.6s');
+  assert.equal(label(), 'StepCode · step-5 · 3.6s · 6.5 tok/s');
   context.location.pathname = '/c/conv-c';
   context.window.dispatchEvent(new Event('popstate'));
   assert.equal(label(), 'StepCode · step-5');
   stable(host().parentElement, [host()]);
   context.location.pathname = '/c/conv-a';
   context.window.dispatchEvent(new Event('hashchange'));
-  assert.equal(label(), 'StepCode · step-5 · 12.6s');
+  assert.equal(label(), 'StepCode · step-5 · 12.6s · 58 tok/s');
+
+  const capButton = shadow('cap-btn');
+  jobs[0].speed.liveTokPerSec = 73.6;
+  await injector.syncNow();
+  assert.equal(shadow('cap-btn'), capButton);
+  assert.match(label(), /12\.0s · 74 tok\/s/);
 
   delete jobs[1].durationMs;
   context.location.pathname = '/c/conv-b';
   await injector.syncNow();
-  assert.equal(label(), 'StepCode · step-5 · 3.6s');
+  assert.equal(label(), 'StepCode · step-5 · 3.6s · 6.5 tok/s');
   now += 200;
   tick(200);
-  assert.equal(label(), 'StepCode · step-5 · 3.8s');
+  assert.equal(label(), 'StepCode · step-5 · 3.8s · 6.5 tok/s');
   load();
-  assert.equal(label(), 'StepCode · step-5 · 3.8s');
+  assert.equal(label(), 'StepCode · step-5 · 3.8s · 6.5 tok/s');
   assert.equal(timers.size, 2);
   activeJobs = [];
   await injector.syncNow();

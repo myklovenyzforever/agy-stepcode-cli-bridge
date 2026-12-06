@@ -67,6 +67,7 @@ async function prompt(req) {
     process.stdout.write(line.subarray(0, cut));
     process.stdout.write(line.subarray(cut));
   }
+  delta('toolcall_delta', '{"path":"sample.txt"}');
   send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', id: 'tool-1', toolName: 'read' } });
   send({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'tool-1', args: { path: 'sample.txt' } });
   send({ type: 'tool_execution_update', toolName: 'read', toolCallId: 'tool-1', partialResult: { content: [{ type: 'text', text: 'partial' }] } });

@@ -230,6 +230,12 @@
     return `${h}h${totalMin % 60}m`;
   }
 
+  function fmtTokPerSec(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return n >= 10 ? String(Math.round(n)) : n.toFixed(1);
+  }
+
   function getLiveElapsedMs(job) {
     if (!job) return 0;
     if (Number.isFinite(job.durationMs)) {
@@ -517,7 +523,10 @@
     const qText = quota?.available && quota.unlimited ? '无限'
       : quota?.available && remaining != null ? `余 ${remaining}%` : '';
 
-    const label = active ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}` : `StepCode · ${mName}`;
+    const liveSpeed = fmtTokPerSec(active?.liveTokPerSec);
+    const label = active
+      ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}${liveSpeed ? ` · ${liveSpeed} tok/s` : ''}`
+      : `StepCode · ${mName}`;
     const failureAge = Date.now() - Date.parse(latestHist?.finishedAt);
     const recentFailure = latestHist?.status === 'failed' && failureAge >= 0 && failureAge < 30_000;
     const statusClass = active ? ' running' : recentFailure ? ' failed' : '';
@@ -526,7 +535,7 @@
     const refreshTitle = failedQuotaRefreshFor === cid || quota?.error ? '额度刷新失败，点击重试' : '立即刷新 StepCode 剩余额度';
     const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${mName}|${effort}|${qText}|${refreshingQuota}|${refreshTitle}`;
     if (sig === lastRenderSig && capsuleRoot.firstChild) {
-      // Preserve the buttons and their focus when only the elapsed time changes.
+      // Preserve the buttons and their focus when only elapsed time or speed changes.
       const labelNode = capsuleShadow.getElementById('cap-label');
       if (labelNode && labelNode.textContent !== label) labelNode.textContent = label;
       return;
@@ -596,7 +605,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.1.0',
+    version: cfg.version || '1.2.0',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {

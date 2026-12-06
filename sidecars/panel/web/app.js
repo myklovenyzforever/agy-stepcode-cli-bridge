@@ -300,6 +300,16 @@ function fmtDur(ms) {
   return `${h}h ${totalMin % 60}m`;
 }
 
+function fmtTokPerSec(value, precise = false) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return precise || n < 10 ? n.toFixed(1) : String(Math.round(n));
+}
+
+function jobSpeed(job) {
+  return job?.speed || {};
+}
+
 function showToast(msg) {
   const box = document.getElementById('toast-box');
   if (!box) return;
@@ -555,10 +565,15 @@ function updateTopSub() {
   if (!el) return;
   const eff = state.effectiveDefaults || {};
   const cid = getCurrentConvId();
-  const activeCount = cid && cid === state.conversationId ? state.conversationActiveJobs.length : 0;
+  const activeJobs = cid && cid === state.conversationId ? state.conversationActiveJobs || [] : [];
+  const activeCount = activeJobs.length;
+  const liveTokPerSec = Math.max(0, ...activeJobs.map((job) => Number(jobSpeed(job).liveTokPerSec) || 0));
   const connected = state.diagnostics?.connected ? 'RPC 已连接' : '待唤醒 (按需连接)';
   const accessTxt = !cid ? '等待对话标识' : currentAccess(cid) ? '当前对话已开' : '当前对话已关';
-  el.textContent = `${accessTxt} · ${connected} · ${eff.model || '默认'} / ${eff.reasoningEffort || '默认'} · ${activeCount > 0 ? `运行中 ${activeCount} 项` : '空闲'}`;
+  const runText = activeCount > 0
+    ? `运行中 ${activeCount} 项${liveTokPerSec > 0 ? ` · ⚡ ${fmtTokPerSec(liveTokPerSec)} tok/s` : ''}`
+    : '空闲';
+  el.textContent = `${accessTxt} · ${connected} · ${eff.model || '默认'} / ${eff.reasoningEffort || '默认'} · ${runText}`;
 }
 
 const sandboxChoices = [
@@ -775,6 +790,15 @@ function renderJobInspectorHtml(job, emptyMessage) {
   const phaseZh = phaseZhMap[job.phase] || job.phase || statusZh;
   const replyText = job.responseText || job.liveText || job.error || '等待 StepCode 响应...';
   const tu = job.tokenUsage;
+  const speed = jobSpeed(job);
+  const liveTokPerSec = Number(speed.liveTokPerSec) || 0;
+  const avgTokPerSec = Number(speed.avgTokPerSec) || 0;
+  const peakTokPerSec = Number(speed.peakTokPerSec) || 0;
+  const speedParts = [];
+  if (job.status === 'running' && liveTokPerSec > 0) speedParts.push(`⚡ ${fmtTokPerSec(liveTokPerSec, true)} tok/s`);
+  if (avgTokPerSec > 0) speedParts.push(`${job.status === 'running' ? '均速' : '⚡ 均速'} ${fmtTokPerSec(avgTokPerSec, true)} tok/s`);
+  if (job.status !== 'running' && peakTokPerSec > 0) speedParts.push(`峰值 ${fmtTokPerSec(peakTokPerSec)} tok/s`);
+  const speedText = speedParts.join(' · ');
   const promptText = job.prompt || job.promptPreview || '';
   const promptOneLine = promptText.replace(/\s+/g, ' ').trim();
   const promptPreview = promptOneLine.length > 72 ? `${promptOneLine.slice(0, 69)}...` : promptOneLine;
@@ -803,7 +827,7 @@ function renderJobInspectorHtml(job, emptyMessage) {
         <div class="row">
           <span class="badge ${badgeCls}">${esc(badgeText)}</span>
           <strong>${esc(job.model || 'default')} · ${esc(job.reasoningEffort || 'default')}</strong>
-          <span class="muted">${esc(job.sandbox || '')} · ${fmtDur(job.durationMs)}</span>
+          <span class="muted">${esc(job.sandbox || '')} · ${fmtDur(job.durationMs)}${speedText ? ` · <span class="speed-metric">${esc(speedText)}</span>` : ''}</span>
         </div>
         <div class="row">
           <button type="button" class="btn" id="btn-copy-prompt">复制 Prompt</button>
@@ -815,7 +839,7 @@ function renderJobInspectorHtml(job, emptyMessage) {
 
       <div class="muted">
         工作目录：<code>${esc(job.cwd || '-')}</code> · 会话线程：<code>${esc(job.threadId || '生成中')}</code>
-        ${tu ? ` · Tokens: 输入 ${Number(tu.inputTokens)} (缓存 ${Number(tu.cachedInputTokens)}) / 输出 ${Number(tu.outputTokens)} · 总计 ${Number(tu.totalTokens)}` : ''}
+        ${tu ? ` · Tokens: 输入 ${Number(tu.inputTokens)} (缓存 ${Number(tu.cachedInputTokens)}) / 输出 ${Number(tu.outputTokens)} · 总计 ${Number(tu.totalTokens)}${avgTokPerSec > 0 ? ` · ⚡ 均速 ${fmtTokPerSec(avgTokPerSec, true)} tok/s` : ''}` : ''}
       </div>
 
       ${job.status === 'running' ? `
@@ -1005,7 +1029,7 @@ function renderInspector(slotId, record, force, emptyMessage) {
     if (inspectorDetail?.jobId !== record?.jobId) inspectorDetail = null;
     if (record) void loadInspectorDetail(record.jobId, key);
   }
-  const sig = JSON.stringify([key, record?.durationMs]);
+  const sig = JSON.stringify([key, record?.durationMs, record?.speed]);
   if (!force && sig === lastInspectorSig) return;
   const hasDetail = record && inspectorDetail?.jobId === record.jobId
     && inspectorDetail.conversationId === record.conversationId && inspectorDetail.status === record.status;
@@ -1027,11 +1051,17 @@ function formatConvGroupLabel(cid, meta, fallbackTitle = '') {
 
 function renderHistoryCard(row) {
   const badge = row.status === 'running' ? 'run' : row.status === 'completed' ? 'ok' : 'fail';
+  const speed = jobSpeed(row);
+  const liveTokPerSec = Number(speed.liveTokPerSec) || 0;
+  const avgTokPerSec = Number(speed.avgTokPerSec) || 0;
+  const speedText = row.status === 'running'
+    ? liveTokPerSec > 0 ? ` · ⚡ ${fmtTokPerSec(liveTokPerSec)} tok/s` : ''
+    : avgTokPerSec > 0 ? ` · ${fmtTokPerSec(avgTokPerSec)} tok/s` : '';
   return `
     <button type="button" class="list-item ${row.jobId === manualSelectedJobId ? 'selected' : ''}" data-hist-id="${esc(row.jobId)}">
       <span class="row" style="justify-content:space-between;">
         <span><strong>${esc(row.model || 'default')}</strong> · <span class="muted">${esc(row.reasoningEffort || '')}</span></span>
-        <span class="badge ${badge}">${esc(row.status)} · ${fmtDur(row.durationMs)}</span>
+        <span class="badge ${badge}">${esc(row.status)} · ${fmtDur(row.durationMs)}${speedText}</span>
       </span>
       <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(row.promptPreview || '')}</span>
     </button>`;
@@ -1120,7 +1150,7 @@ function renderActiveTab(force = false) {
             <button type="button" class="list-item ${j.jobId === targetJob?.jobId ? 'selected' : ''}" data-pick-job="${esc(j.jobId)}">
               <span class="row" style="justify-content:space-between;">
                 <strong>${esc(j.model || 'default')} · ${esc(j.reasoningEffort || '')}</strong>
-                <span class="badge run">${esc(j.phase)} · ${fmtDur(j.durationMs)}</span>
+                <span class="badge run">${esc(j.phase)} · ${fmtDur(j.durationMs)}${Number(jobSpeed(j).liveTokPerSec) > 0 ? ` · ⚡ ${fmtTokPerSec(jobSpeed(j).liveTokPerSec)} tok/s` : ''}</span>
               </span>
               <span class="muted">${esc(j.lastStep || j.promptPreview || '')}</span>
             </button>

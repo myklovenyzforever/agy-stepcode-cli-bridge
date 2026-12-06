@@ -2,6 +2,15 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [1.2.0] - 2026-12-06 — 实时生成速度 (`tok/s`) 与均速 / 峰值监控
+
+### ✨ 新增与改进 (Added & Changed)
+
+- **全链路实时 `tok/s` 测速与均速 / 峰值统计**
+  - 正文（`text_delta`）、深度思考（`thinking_delta`）与工具调用参数（`toolcall_delta`）流式增量统一纳入混合中英文 / 代码 Token 估算，采用 4 秒滑动窗口计算实时速度并带首个分片 500ms 防尖峰保护；
+  - 空闲超过 3 秒（如等待本地命令执行）实时速度自动归零，任务结束按模型活跃生成时长结合真实 `outputTokens` 计算准确均速并持久化峰值速度；
+  - 顶栏悬浮胶囊（`StepCode · step-5 · 00:18 · 58 tok/s`，局部刷新文字不重建按钮 DOM）、右侧面板副标题、活跃任务卡片、详情检视器与调用记录列表全面同步展示实时速度、平均速度与峰值速度（等宽数字防抖动）。
+
 ## [1.1.0] - 2026-12-06 — 首个正式开源版 (Initial Public Release)
 
 ### ✨ 核心亮点与交互升级 (Highlights & UI)

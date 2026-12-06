@@ -25,6 +25,9 @@
   - 胶囊左侧一键切换当前对话的 StepCode 授权开关（`● 开 / ○ 关`，新对话默认关闭），任务运行时实时跳秒显示耗时，**切换对话窗口会立即同步切换为对应对话的实时运行时间**；点击 `StepCode` 直接打开右侧面板，点击胶囊右侧刷新按钮可即时重查最新额度；
   - 右侧面板顶栏精简为 **`实时监控`**、**`调用记录`**、**`模型设置`**、**`刷新`** 四个按钮，左上角阶跃星辰无背景圆形徽标右侧内置 **⚡ 小闪电连接检测按钮**（0 Token 检测本地 CLI 与上游 API 连通性、延迟并同步刷新额度），外观主题集中在 `模型设置` 内统一管理。
 
+- **实时与平均生成速度（tok/s）**
+  - 顶栏胶囊、实时监控与调用记录展示基于 4 秒滑动窗口的实时生成速度，覆盖正文、思考与工具参数流式增量；空闲超过 3 秒自动归零，完成后按模型活跃生成时长展示均速与峰值。
+
 - **按对话独立隔离 + 硬门禁安全控制**
   - 每个 Antigravity 对话拥有独立的开关状态、所选模型、思考档位、读写沙盒策略与调用历史；
   - 开关关闭时后端直接返回 `403 / STEPCODE_DISABLED` 硬拦截 `stepcode_run`，杜绝后台误调用消耗额度；关闭状态下仍可正常查看模型列表、测试连接和刷新剩余额度。
@@ -83,7 +86,7 @@ node scripts/install.mjs install
 
 ### 方式三：下载 Release 压缩包直接解压（免 Git）
 
-前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.1.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
+前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.2.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
 
 ### 可选环境变量
 

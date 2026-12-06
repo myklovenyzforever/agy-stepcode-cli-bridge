@@ -150,6 +150,7 @@ code {
 @media (prefers-reduced-motion: reduce) { .conn-bolt-btn.is-testing { animation: none; } }
 .brand h1 { margin: 0; font-size: 15.5px; font-weight: 800; color: var(--cb-text); }
 .brand .sub { font-size: 12.5px; font-weight: 500; color: var(--cb-muted); }
+.speed-metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .tabs { display: flex; gap: 7px; flex-wrap: wrap; }
 .tab-btn {
