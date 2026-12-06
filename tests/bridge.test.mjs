@@ -91,9 +91,21 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.ok(!/"(?:apiKey|username|email)"\s*:/.test(text), 'private property in public output');
   }
   let unlimited = false, used = '10.0001', requests = 0, received, paths = [];
+  let modelsStatus = 200, costStatus = 200;
+  const modelRequests = [];
   const costs = createServer((req, res) => {
-    requests++; received = req.headers.authorization; paths.push(req.url);
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/v1/models') {
+      modelRequests.push({ method: req.method, authorization: req.headers.authorization });
+      res.statusCode = modelsStatus;
+      res.end(JSON.stringify({ data: [
+        { id: 'step-5', apiKey: secret, username: identity, email: contact },
+        { id: 'other/small' },
+      ], ...(modelsStatus === 200 ? {} : { error: [secret, identity, contact].join(' ') }) }));
+      return;
+    }
+    requests++; received = req.headers.authorization; paths.push(req.url);
+    res.statusCode = costStatus;
     const summary = { username: identity, email: contact, used, total: 100, total_calls: 7, total_tokens: 91,
       cost_currency: 'CNY', period_key: 'month', cache_read_tokens: 9, reasoning_tokens: 4, unlimited };
     res.end(JSON.stringify({ code: 200, data: {
@@ -178,6 +190,10 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     const unauth = await fetch(lease.url + '/api/state'); assert.equal(unauth.status, 401);
     await api('/api/access', { conversationId: cid, enabled: true });
     assert.equal((await peer.ok('stepcode_models', { conversationId: blocked })).stepcodeAccess.enabled, false);
+    const cold = await api('/api/test-connection', { conversationId: blocked });
+    assert.equal(cold.ok, true);
+    assert.equal(cold.cliFound, true);
+    assert.equal(cold.rpcConnected, false);
     writeFileSync(join(home, 'ready'), '');
     await until(async () => (await api('/api/models')).models.some((v) => v.id === 'rpc-only'));
   });
@@ -224,6 +240,60 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.equal(overlay.getState().configDefaults.defaultThinkingLevel, reply.data.configDefaults.defaultThinkingLevel);
     assert.match(root.innerHTML, /○ 关[\s\S]*余 88%/);
     assert.equal(shadow.getElementById('cap-refresh').disabled, false);
+  });
+
+  await t.test('连接测试检查当前服务商的模型列表与额度，支持费用接口回退，报告鉴权失败', async (t) => {
+    t.after(() => { modelsStatus = 200; costStatus = 200; used = '10.0001'; });
+    const previousQuotaRequests = requests;
+    const previousStateChecks = events().filter((event) => event.op === 'get_state').length;
+    used = '12';
+    const connected = await api('/api/test-connection', { conversationId: cid });
+    assert.deepEqual(modelRequests.at(-1), { method: 'GET', authorization: 'Bearer ' + secret });
+    assert.equal(received, 'Bearer ' + secret);
+    assert.equal(requests, previousQuotaRequests + 1);
+    assert.equal(connected.ok, true);
+    assert.equal(connected.cliFound, true);
+    assert.equal(connected.rpcConnected, true);
+    assert.equal(connected.provider, 'stepfun');
+    assert.equal(connected.model, 'step-5');
+    assert.equal(connected.reasoningEffort, 'max');
+    assert.equal(connected.modelListed, true);
+    assert.ok(Number.isFinite(connected.apiLatencyMs) && connected.apiLatencyMs >= 0);
+    assert.match(connected.message, /连接正常 · step-5 \/ max · \d+ms/);
+    assert.equal(connected.quota.primary.remainingPercent, 88);
+    assert.equal(events().filter((event) => event.op === 'get_state').length, previousStateChecks + 1);
+
+    await api('/api/settings', { conversationId: blocked, conversationState: { model: 'other/small', reasoningEffort: 'high' } });
+    try {
+      const otherProvider = await api('/api/test-connection', { conversationId: blocked });
+      assert.equal(otherProvider.ok, true);
+      assert.equal(otherProvider.provider, 'other');
+      assert.equal(otherProvider.model, 'other/small');
+      assert.equal(otherProvider.reasoningEffort, 'high');
+      assert.equal(otherProvider.modelListed, true);
+      assert.deepEqual(modelRequests.at(-1), { method: 'GET', authorization: 'Bearer ' + envKey });
+      assert.equal(received, 'Bearer ' + envKey);
+    } finally {
+      await api('/api/settings', { conversationId: blocked, conversationState: { model: null, reasoningEffort: null } });
+    }
+
+    modelsStatus = 404;
+    const fallback = await api('/api/test-connection', { conversationId: cid });
+    assert.equal(fallback.ok, true);
+    assert.equal(fallback.modelListed, null);
+    assert.match(fallback.message, /费用接口验证/);
+    assert.equal(fallback.quota.primary.remainingPercent, 88);
+    costStatus = 403;
+    const inaccessible = await api('/api/test-connection', { conversationId: cid });
+    assert.equal(inaccessible.ok, false);
+    assert.match(inaccessible.error, /HTTP 404.*HTTP 403/);
+    costStatus = 200;
+    modelsStatus = 401;
+    const unauthorized = await api('/api/test-connection', { conversationId: cid });
+    assert.equal(unauthorized.ok, false);
+    assert.match(unauthorized.error, /鉴权失败.*HTTP 401/);
+    assert.ok(paths.every((path) => path === '/desk/v2/open/cost'));
+    assert.ok(!events().some((event) => event.op === 'prompt'));
   });
 
   let thread;
@@ -466,8 +536,16 @@ function createMarkupFixture(onWrite = () => {}) {
       super();
       this.id = id;
       this.attributes = new Map();
+      this.dataset = {};
+      const classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach((name) => classes.add(name)),
+        remove: (...names) => names.forEach((name) => classes.delete(name)),
+        contains: (name) => classes.has(name),
+      };
       this.children = [];
       this.html = '';
+      this.text = '';
       this.disabled = false;
       nodes.set(id, this);
     }
@@ -479,18 +557,30 @@ function createMarkupFixture(onWrite = () => {}) {
       for (const child of this.children) child.remove();
       this.html = markup;
       this.children = [];
-      for (const [tag, id] of markup.matchAll(/<[a-z][^<>]*?\sid="([^"]+)"[^<>]*>/gi)) {
+      for (const [tag, id, content] of markup.matchAll(/<[a-z][^<>]*?\sid="([^"]+)"[^<>]*>([^<]*)/gi)) {
         const child = new MarkupNode(id);
         child.disabled = /\sdisabled(?:\s|>)/.test(tag);
+        child.text = content;
+        child.parentElement = this;
         this.children.push(child);
       }
       onWrite();
     }
     get innerHTML() { return this.html; }
     get firstChild() { return Boolean(this.html); }
+    get textContent() { return this.text; }
+    set textContent(value) { this.text = value; onWrite(); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     setAttribute(name, value) { this.attributes.set(name, value); }
-    querySelector() { return null; }
+    removeAttribute(name) { this.attributes.delete(name); }
+    querySelector(selector) { return this.children.find((child) => '#' + child.id === selector) || null; }
+    querySelectorAll() { return []; }
+    replaceWith(node) {
+      const siblings = this.parentElement.children;
+      siblings[siblings.indexOf(this)] = node;
+      node.parentElement = this.parentElement;
+      nodes.set(node.id, node);
+    }
     click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   }
   return { create: (id) => new MarkupNode(id), getElementById: (id) => nodes.get(id) || null };
@@ -504,7 +594,7 @@ function connectCapsuleWindow(injector, context) {
 
 function createCapsuleWindow() {
   let mutations = 0;
-  const timers = new Set();
+  const timers = new Map();
   class Element {
     constructor(id) {
       this.id = id;
@@ -593,17 +683,19 @@ function createCapsuleWindow() {
     querySelectorAll: () => [editor],
   };
   const location = new URL('http://localhost/c/current');
-  const window = { location, addEventListener() {}, removeEventListener() {} };
+  const window = Object.assign(new EventTarget(), { location, navigation: new EventTarget() });
   const source = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/overlay-client.js'), 'utf8');
   const context = { window, document, location, setTimeout, clearTimeout,
-    setInterval(fn) { timers.add(fn); return fn; },
+    setInterval(fn, ms) { timers.set(fn, ms); return fn; },
     clearInterval(fn) { timers.delete(fn); },
   };
   function load() {
     runInNewContext(source, context);
     return window.__AGYStepCodeBridgeOverlay;
   }
-  function tick() { for (const fn of timers) fn(); }
+  function tick(ms) {
+    for (const [fn, delay] of timers) if (ms === undefined || ms === delay) fn();
+  }
   function stable(parent, children) {
     assert.deepEqual(parent.children.map((node) => node.id), children.map((node) => node.id));
     const before = mutations;
@@ -711,13 +803,13 @@ test('胶囊显示品牌图标、模型短名、思考档位和对应额度', ()
   assert.match(root.innerHTML, /<svg class="brand-icon" width="14" height="14" viewBox="0 0 24 24"/);
   assert.match(root.innerHTML, /<circle cx="12" cy="12" r="11\.6" fill="#000000"/);
   assert.match(root.innerHTML, /class="pill-quota">余 90%<\/span>\s*<\/button>\s*<button [^>]*id="cap-refresh"/);
-  assert.match(root.innerHTML, /<span>StepCode · step-5<\/span>\s*<span class="pill-tag">max<\/span>\s*<span class="pill-quota">余 90%<\/span>/);
+  assert.match(root.innerHTML, /<span id="cap-label">StepCode · step-5<\/span>\s*<span class="pill-tag">max<\/span>\s*<span class="pill-quota">余 90%<\/span>/);
   overlay.updateState({ ...base, settings: { ...base.settings, uiTheme: 'dark' },
     conversationStates: { current: { enabled: true } }, quota: { available: true, unlimited: true }, activeJobs: [current] });
   assert.match(root.innerHTML, /● 开/);
   assert.match(root.innerHTML, /class="brand-icon running"/);
   assert.match(root.innerHTML, /class="pill-wrap running"/);
-  assert.match(root.innerHTML, /<span>StepCode · step-5 · 2\.4s<\/span>/);
+  assert.match(root.innerHTML, /<span id="cap-label">StepCode · step-5 · 2\.4s<\/span>/);
   assert.match(root.innerHTML, /class="pill-quota">无限</);
   const failed = { conversationId: 'current', status: 'failed', finishedAt: new Date().toISOString() };
   overlay.updateState({ ...base, history: [failed] });
@@ -771,38 +863,41 @@ test('慢速额度刷新不阻塞开关，切换对话后丢弃旧额度', async
   assert.ok(deliver.mock.calls.slice(-3).every((call) => call.arguments[0][0].ok === false));
 });
 
-test('监控面板点击刷新额度后显示新余额，查询期间避免重复提交，失败可重试', async () => {
+function createSidecarWindow(conversationId, fetch) {
   const dom = createMarkupFixture();
   const app = dom.create('app');
   const document = { documentElement: dom.create('html'), getElementById: dom.getElementById };
+  const window = { location: new URL('http://localhost/panel/'), sidecar: { conversationId, fetch } };
+  let poll;
+  runInNewContext(readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/app.js'), 'utf8'), {
+    document, window, URL, URLSearchParams, performance, setTimeout: () => 0, clearTimeout() {},
+    setInterval(fn) { poll = fn; return 1; },
+  });
+  return { app, document, getElementById: dom.getElementById, poll: () => poll() };
+}
+
+test('监控面板点击刷新额度后显示新余额，查询期间避免重复提交，失败可重试', async () => {
   const cid = 'panel-conversation';
   const state = { settings: { uiTheme: 'light' }, models: [], effectiveDefaults: {}, conversationId: cid,
     conversationActiveJobs: [], conversationHistory: [],
     quota: { available: true, currency: 'CNY', remaining: 904.08, primary: { remainingPercent: 90 } } };
   const posts = [], polls = [];
-  let reply, poll;
-  const window = { location: new URL('http://localhost/panel/'), sidecar: {
-    conversationId: cid,
-    async fetch(path, { method, body }) {
-      if (path === '/api/refresh') {
-        posts.push({ method, body: JSON.parse(body) });
-        return new Promise((resolve) => { reply = resolve; });
-      }
-      const url = new URL(path, window.location);
-      assert.equal(url.pathname, '/api/state');
-      polls.push(url.searchParams.get('conversationId'));
-      return Response.json(state);
-    },
-  } };
-  runInNewContext(readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/app.js'), 'utf8'), {
-    document, window, URL, URLSearchParams, performance, setTimeout: () => 0, clearTimeout() {},
-    setInterval(fn) { poll = fn; return 1; },
+  let reply;
+  const { app, getElementById, poll } = createSidecarWindow(cid, async (path, { method, body }) => {
+    if (path === '/api/refresh') {
+      posts.push({ method, body: JSON.parse(body) });
+      return new Promise((resolve) => { reply = resolve; });
+    }
+    const url = new URL(path, 'http://localhost');
+    assert.equal(url.pathname, '/api/state');
+    polls.push(url.searchParams.get('conversationId'));
+    return Response.json(state);
   });
-  const button = () => dom.getElementById('wb-refresh-quota');
-  const control = () => dom.getElementById('mon-control-slot').innerHTML;
-  const toast = () => dom.getElementById('toast-box').textContent || '';
+  const button = () => getElementById('wb-refresh-quota');
+  const control = () => getElementById('mon-control-slot').innerHTML;
+  const toast = () => getElementById('toast-box').textContent || '';
   await until(button);
-  assert.equal(dom.getElementById('tab-content').getAttribute('data-layout'), 'monitor');
+  assert.equal(getElementById('tab-content').getAttribute('data-layout'), 'monitor');
   assert.match(app.innerHTML, /<img src="\/logo\.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;"/);
   assert.match(control(), /余 90% · [¥￥]904\.08/);
   const first = button();
@@ -814,7 +909,7 @@ test('监控面板点击刷新额度后显示新余额，查询期间避免重�
   await until(() => button() !== first);
   assert.ok(button().disabled);
   button().click();
-  dom.getElementById('btn-refresh-top').click();
+  getElementById('btn-refresh-top').click();
   assert.deepEqual(posts, [{ method: 'POST', body: { conversationId: cid } }]);
   const before = polls.length;
   state.quota = { ...state.quota, remaining: 884.08, primary: { remainingPercent: 88 } };
@@ -831,29 +926,158 @@ test('监控面板点击刷新额度后显示新余额，查询期间避免重�
   assert.equal(button().textContent, '↻ 刷新额度');
 });
 
-test('CDP 状态更新将当前对话的任务耗时传入窗口胶囊', async (t) => {
-  const { context, byId } = createCapsuleWindow();
+test('侧栏顶栏显示三个标签与刷新，闪电显示连接结果，主题在模型设置生效', async () => {
+  const cid = 'panel-conversation';
+  const quota = { available: true, primary: { remainingPercent: 88 } };
+  const state = { settings: { uiTheme: 'light' }, conversationId: cid, conversationActiveJobs: [], conversationHistory: [] };
+  const posts = [];
+  let reply, resumePoll, holdPoll = false;
+  const { app, document, getElementById } = createSidecarWindow(cid, async (path, { method, body }) => {
+    if (method === 'POST') posts.push({ path, body: JSON.parse(body) });
+    if (path === '/api/test-connection') return new Promise((resolve) => { reply = resolve; });
+    if (path === '/api/settings') {
+      state.settings = JSON.parse(body).settings;
+      return Response.json({ settings: state.settings });
+    }
+    assert.match(path, /\/api\/state\?.*conversationId=panel-conversation/);
+    if (holdPoll) {
+      holdPoll = false;
+      return new Promise((resolve) => { resumePoll = () => resolve(Response.json(state)); });
+    }
+    return Response.json(state);
+  });
+  await until(() => getElementById('mon-control-slot')?.firstChild);
+  const header = app.innerHTML.match(/<header\b[\s\S]+?<\/header>/)[0];
+  assert.deepEqual(Array.from(header.matchAll(/<button[^>]*data-tab="([^"]+)"[^>]*>([^<]+)<\/button>/g), (m) => m.slice(1)), [
+    ['monitor', '实时监控'], ['history', '调用记录'], ['settings', '模型设置'],
+  ]);
+  assert.match(header, /id="btn-refresh-top">刷新<\/button>/);
+  assert.doesNotMatch(header, /btn-theme-cycle|data-tab="quick"/);
+  assert.match(header, /<img src="\/logo\.svg"[^>]*>\s*<button[^>]*id="btn-test-conn"[\s\S]*?<\/button>\s*<div class="brand-text">/);
+  assert.equal(getElementById('set-theme'), null);
+
+  const bolt = getElementById('btn-test-conn');
+  const toast = getElementById('toast-box');
+  bolt.click();
+  bolt.click();
+  assert.ok(bolt.disabled && bolt.classList.contains('is-testing'));
+  assert.equal(bolt.getAttribute('aria-busy'), 'true');
+  assert.deepEqual(posts, [{ path: '/api/test-connection', body: { conversationId: cid } }]);
+  holdPoll = true;
+  state.quota = quota;
+  state.diagnostics = { connected: true };
+  reply(Response.json({
+    ok: true, model: 'step-5', reasoningEffort: 'max', apiLatencyMs: 210, rpcConnected: true, quota,
+    message: '连接正常 · step-5 / max · 210ms',
+  }));
+  await until(() => resumePoll);
+  assert.match(getElementById('mon-control-slot').innerHTML, /余 88%/);
+  assert.match(getElementById('top-sub').textContent, /RPC 已连接/);
+  resumePoll();
+  await until(() => bolt.classList.contains('is-ok'));
+  assert.equal(toast.textContent, '⚡ 连接正常 · step-5 / max · 210ms');
+  assert.equal(bolt.getAttribute('aria-busy'), 'false');
+  assert.equal(bolt.disabled, false);
+
+  bolt.click();
+  reply(Response.json({ ok: false, error: '模型接口鉴权失败（HTTP 401）' }));
+  await until(() => bolt.classList.contains('is-err'));
+  assert.match(toast.textContent, /⚡ 连接失败.*HTTP 401/);
+  assert.ok(!bolt.disabled && !bolt.classList.contains('is-ok'));
+
+  const tabClick = new Event('click');
+  Object.defineProperty(tabClick, 'target', { value: { closest: () => ({ getAttribute: () => 'settings' }) } });
+  getElementById('tab-nav').dispatchEvent(tabClick);
+  const theme = getElementById('set-theme');
+  assert.ok(theme);
+  theme.value = 'dark';
+  theme.dispatchEvent(new Event('change'));
+  await until(() => document.documentElement.getAttribute('data-cb-theme') === 'dark');
+  assert.deepEqual(posts.at(-1), { path: '/api/settings', body: { settings: { uiTheme: 'dark' } } });
+});
+
+test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务或卸载后清除计时器', async (t) => {
+  const { context, byId, tick, timers, stable, load } = createCapsuleWindow();
+  let now = Date.now();
+  context.Date = class extends Date { static now() { return now; } };
+  context.location.pathname = '/c/conv-a';
   const settings = { enableWindowOverlay: true, capsuleDockMode: 'dual' };
-  const job = { conversationId: 'current', model: 'stepfun/step-5', reasoningEffort: 'max', durationMs: 2200 };
+  const startedAt = new Date(now - 3000).toISOString();
+  const jobs = [
+    { jobId: 'a', conversationId: 'conv-a', model: 'stepfun/step-5', reasoningEffort: 'max', createdAt: new Date(now - 12000).toISOString(),
+      durationMs: 12000, prompt: 'private task details' },
+    { jobId: 'b', conversationId: 'conv-b', model: 'stepfun/step-5', reasoningEffort: 'low', startedAt, durationMs: 3000 },
+  ];
+  const history = [{ conversationId: 'conv-c', status: 'completed', finishedAt: new Date(now - 500).toISOString(), responsePreview: 'private reply' }];
+  let activeJobs = jobs;
+  const queries = [];
   const hub = {
     store: { getSettings: () => settings },
     setActiveConversation() {}, upsertConversationMeta() {},
     getConversationAccess: (conversationId) => ({ conversationId, enabled: true }),
     resolveEffectiveParams: () => ({}),
-    getState: async () => ({ settings, conversationStates: {}, configDefaults: {}, history: [], quota: null,
-      activeJobs: [{ ...job, conversationId: 'other' }, job] }),
+    getState: async (args) => {
+      queries.push(args);
+      return { settings, conversationStates: {}, configDefaults: {}, history, quota: null, activeJobs };
+    },
   };
   const injector = new CdpCapsuleInjector({ hub });
   t.after(() => injector.dispose());
-  t.mock.method(injector, '_discoverTargets', async () => [{ wsUrl: 'fixture', url: 'http://localhost/c/current' }]);
+  t.mock.method(injector, '_discoverTargets', async () => [{ wsUrl: 'fixture', url: context.location.href }]);
   connectCapsuleWindow(injector, context);
   await injector.syncNow();
-  const root = byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('root');
-  assert.match(root.innerHTML, /StepCode · step-5 · 2\.2s/);
-  assert.equal(context.window.__AGYStepCodeBridgeOverlay.getState().activeJobs.length, 1);
-  job.durationMs = 4100;
+  assert.deepEqual(queries, [{ historyLimit: 40 }]);
+  const host = () => byId('agy-stepcode-bridge-capsule');
+  const shadow = (id) => host().shadowRoot.getElementById(id);
+  const label = () => shadow('cap-label').textContent;
+  const snapshot = context.window.__AGYStepCodeBridgeOverlay.getState();
+  assert.ok(Number.isFinite(snapshot.snapshotAt));
+  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['conversationId', 'durationMs', 'jobId', 'model', 'reasoningEffort', 'startedAt']);
+  assert.equal(snapshot.activeJobs[0].startedAt, jobs[0].createdAt);
+  assert.equal(snapshot.activeJobs[1].conversationId, 'conv-b');
+  assert.deepEqual(Object.keys(snapshot.history[0]).sort(), ['conversationId', 'finishedAt', 'status']);
+  assert.equal(snapshot.history[0].conversationId, 'conv-c');
+  assert.deepEqual([...timers.values()].sort(), [1500, 200]);
+  assert.equal(label(), 'StepCode · step-5 · 12.0s');
+  const refresh = shadow('cap-refresh');
+  now += 200;
+  tick(200);
+  assert.equal(label(), 'StepCode · step-5 · 12.2s');
+  assert.equal(shadow('cap-refresh'), refresh);
+  context.location.pathname = '/c/conv-b';
+  context.window.navigation.dispatchEvent(new Event('currententrychange'));
+  assert.equal(label(), 'StepCode · step-5 · 3.2s');
+  now += 400;
+  tick(200);
+  assert.equal(label(), 'StepCode · step-5 · 3.6s');
+  context.location.pathname = '/c/conv-c';
+  context.window.dispatchEvent(new Event('popstate'));
+  assert.equal(label(), 'StepCode · step-5');
+  stable(host().parentElement, [host()]);
+  context.location.pathname = '/c/conv-a';
+  context.window.dispatchEvent(new Event('hashchange'));
+  assert.equal(label(), 'StepCode · step-5 · 12.6s');
+
+  delete jobs[1].durationMs;
+  context.location.pathname = '/c/conv-b';
   await injector.syncNow();
-  assert.match(root.innerHTML, /StepCode · step-5 · 4\.1s/);
+  assert.equal(label(), 'StepCode · step-5 · 3.6s');
+  now += 200;
+  tick(200);
+  assert.equal(label(), 'StepCode · step-5 · 3.8s');
+  load();
+  assert.equal(label(), 'StepCode · step-5 · 3.8s');
+  assert.equal(timers.size, 2);
+  activeJobs = [];
+  await injector.syncNow();
+  assert.equal(label(), 'StepCode · step-5');
+  assert.deepEqual([...timers.values()], [1500]);
+  stable(host().parentElement, [host()]);
+  activeJobs = jobs;
+  await injector.syncNow();
+  assert.equal(timers.size, 2);
+  context.window.__AGYStepCodeBridgeOverlay.dispose();
+  assert.equal(timers.size, 0);
 });
 
 test('早期 Node 20 的回环 CDP 传输支持分片文本和掩码帧', { timeout: 4000 }, async (t) => {

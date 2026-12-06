@@ -32,7 +32,7 @@ try {
   });
 } catch {}
 
-let activeTab = 'monitor'; // 'monitor' | 'history' | 'quick' | 'settings'
+let activeTab = 'monitor';
 let state = {
   settings: {
     defaultModel: null,
@@ -73,7 +73,6 @@ let detailRequestKey = '';
 let historySearch = '';
 let historyModel = '';
 let historyScope = 'grouped';
-let quickDraft = { cwd: '', prompt: '', filePath: '', startLine: '', endLine: '', mode: 'code' };
 let steerDraft = '';
 let toastTimer = null;
 let lastDynamicSig = '';
@@ -387,11 +386,6 @@ function applyTheme() {
     document.body.style.background = 'var(--cb-bg)';
     document.body.style.color = 'var(--cb-text)';
   }
-  const btn = document.getElementById('btn-theme-cycle');
-  if (btn) {
-    const pref = state?.settings?.uiTheme || 'auto';
-    btn.textContent = pref === 'dark' ? '配色: 深色' : pref === 'light' ? '配色: 浅色' : '配色: 高对比自动';
-  }
 }
 
 window.addEventListener?.('message', (event) => {
@@ -406,19 +400,22 @@ function mountShell() {
     <header class="topbar">
       <div class="brand">
         <img src="/logo.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;" />
-        <div>
+        <button type="button" class="conn-bolt-btn" id="btn-test-conn" title="测试 StepCode CLI 与 API 连接" aria-label="测试连接" aria-busy="false">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+            <path d="M9.2 1.2L3.3 8.9h4.1l-.6 5.9 5.9-7.7H8.6l.6-5.9z"/>
+          </svg>
+        </button>
+        <div class="brand-text">
           <h1>AGY-StepCode-Bridge</h1>
           <div class="sub" id="top-sub">正在连接本地 StepCode RPC...</div>
         </div>
       </div>
       <div class="row">
         <nav class="tabs" id="tab-nav">
-          <button type="button" class="tab-btn active" data-tab="monitor">实时监控与问答</button>
-          <button type="button" class="tab-btn" data-tab="history">调用记录 (按对话)</button>
-          <button type="button" class="tab-btn" data-tab="quick">快速测试 / 传大文件</button>
-          <button type="button" class="tab-btn" data-tab="settings">模型与设置</button>
+          <button type="button" class="tab-btn active" data-tab="monitor">实时监控</button>
+          <button type="button" class="tab-btn" data-tab="history">调用记录</button>
+          <button type="button" class="tab-btn" data-tab="settings">模型设置</button>
         </nav>
-        <button type="button" class="btn" id="btn-theme-cycle" title="一键切换高对比浅色/深色界面">配色: 高对比自动</button>
         <button type="button" class="btn" id="btn-refresh-top">刷新</button>
       </div>
     </header>
@@ -440,24 +437,42 @@ function mountShell() {
     if (btn) switchTab(btn.getAttribute('data-tab'));
   });
 
-  document.getElementById('btn-theme-cycle')?.addEventListener('click', async () => {
-    const order = ['auto', 'dark', 'light'];
-    const cur = state?.settings?.uiTheme || 'auto';
-    const next = order[(order.indexOf(cur) + 1) % order.length];
-    try {
-      const res = await api('/api/settings', { method: 'POST', body: { settings: { uiTheme: next } } });
-      if (res?.settings) state.settings = res.settings;
-      else state.settings = { ...(state.settings || {}), uiTheme: next };
-      applyTheme();
-      const sel = document.getElementById('set-theme');
-      if (sel) sel.value = next;
-      showToast(next === 'dark' ? '已切换：护眼深色高对比' : next === 'light' ? '已切换：清晰浅色高对比' : '已切换：跟随宿主高对比');
-    } catch (err) {
-      showToast(`切换失败: ${err.message}`);
-    }
-  });
-
+  document.getElementById('btn-test-conn')?.addEventListener('click', testPanelConnection);
   document.getElementById('btn-refresh-top')?.addEventListener('click', refreshPanelQuota);
+}
+
+async function testPanelConnection(event) {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  const cid = getCurrentConvId();
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.classList.remove('is-ok', 'is-err');
+  button.classList.add('is-testing');
+  try {
+    const result = await api('/api/test-connection', { method: 'POST', body: { conversationId: cid || undefined } });
+    if (result.ok !== true) throw new Error(result.error || '连接测试未返回结果。');
+    if (cid === getCurrentConvId()) {
+      if (result.quota) state.quota = result.quota;
+      state.diagnostics = { ...state.diagnostics, connected: result.rpcConnected };
+      updateTopSub();
+      renderActiveTab();
+    }
+    await pollState(true);
+    if (cid === getCurrentConvId()) {
+      button.classList.add('is-ok');
+      showToast(`⚡ ${result.message || '连接正常'}`);
+    }
+  } catch (err) {
+    if (cid === getCurrentConvId()) {
+      button.classList.add('is-err');
+      showToast(`⚡ 连接失败：${err.message}`);
+    }
+  } finally {
+    button.classList.remove('is-testing');
+    button.setAttribute('aria-busy', 'false');
+    button.disabled = false;
+  }
 }
 
 function switchTab(tab) {
@@ -1214,102 +1229,6 @@ function renderActiveTab(force = false) {
     return;
   }
 
-  if (activeTab === 'quick') {
-    const control = renderControlBarHtml();
-    if (container.querySelector('#quick-form')) {
-      if (control !== lastControlSig && patchSlotHtml(document.getElementById('quick-control'), control, bindControlBarEvents)) lastControlSig = control;
-      return;
-    }
-    lastControlSig = control;
-    container.innerHTML = `
-      <div style="display:grid;gap:12px;">
-        <div id="quick-control">${control}</div>
-        <section class="card" id="quick-form">
-          <div class="card-head">
-            <span class="card-title">直接向 StepCode 发问 / 测试大文件切片</span>
-            <span class="muted">采用当前对话配置</span>
-          </div>
-          <div class="grid-2">
-            <div>
-              <div class="muted">工作目录 (cwd)</div>
-              <input type="text" id="q-cwd" value="${esc(quickDraft.cwd)}" placeholder="当前工作区" />
-            </div>
-            <div>
-              <div class="muted">任务模式</div>
-              <select id="q-mode">
-                <option value="code" ${quickDraft.mode === 'code' ? 'selected' : ''}>code (按当前沙盒执行)</option>
-                <option value="ask" ${quickDraft.mode === 'ask' ? 'selected' : ''}>ask (只读分析问答)</option>
-                <option value="review" ${quickDraft.mode === 'review' ? 'selected' : ''}>review (只读代码审查)</option>
-              </select>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div>
-              <div class="muted">附带大文件路径（可选，自动切片避免截断）</div>
-              <input type="text" id="q-file" value="${esc(quickDraft.filePath)}" placeholder="例如 src/main.py" />
-            </div>
-            <div class="row">
-              <div style="flex:1;">
-                <div class="muted">起始行</div>
-                <input type="number" id="q-start" value="${esc(quickDraft.startLine)}" placeholder="1" />
-              </div>
-              <div style="flex:1;">
-                <div class="muted">结束行</div>
-                <input type="number" id="q-end" value="${esc(quickDraft.endLine)}" placeholder="250" />
-              </div>
-            </div>
-          </div>
-          <div>
-            <div class="muted">给 StepCode 的指令 (Prompt)</div>
-            <textarea id="q-prompt" placeholder="输入你想让 StepCode 分析或编写的任务...">${esc(quickDraft.prompt)}</textarea>
-          </div>
-          <div class="row" style="justify-content:flex-end;">
-            <button type="button" class="btn btn-primary" id="q-submit">发送到 StepCode 执行</button>
-          </div>
-        </section>
-      </div>
-    `;
-    bindControlBarEvents();
-    document.getElementById('q-cwd')?.addEventListener('input', (e) => { quickDraft.cwd = e.target.value; });
-    document.getElementById('q-mode')?.addEventListener('change', (e) => { quickDraft.mode = e.target.value; });
-    document.getElementById('q-file')?.addEventListener('input', (e) => { quickDraft.filePath = e.target.value; });
-    document.getElementById('q-start')?.addEventListener('input', (e) => { quickDraft.startLine = e.target.value; });
-    document.getElementById('q-end')?.addEventListener('input', (e) => { quickDraft.endLine = e.target.value; });
-    document.getElementById('q-prompt')?.addEventListener('input', (e) => { quickDraft.prompt = e.target.value; });
-    document.getElementById('q-submit')?.addEventListener('click', async () => {
-      const target = getCurrentConvId();
-      if (!target) return showToast('等待当前对话标识后即可发送');
-      if (!quickDraft.prompt.trim()) return showToast('请输入任务 Prompt');
-      const files = [];
-      if (quickDraft.filePath.trim()) {
-        const f = { path: quickDraft.filePath.trim() };
-        if (quickDraft.startLine) f.startLine = Number(quickDraft.startLine);
-        if (quickDraft.endLine) f.endLine = Number(quickDraft.endLine);
-        files.push(f);
-      }
-      showToast('已提交给 StepCode，正在切换到实时监控...');
-      manualSelectedJobId = null;
-      switchTab('monitor');
-      try {
-        await api('/api/run', {
-          method: 'POST',
-          body: {
-            prompt: quickDraft.prompt,
-            cwd: quickDraft.cwd.trim() || undefined,
-            conversationId: target,
-            mode: quickDraft.mode,
-            files,
-            waitSec: 15,
-          },
-        });
-        await pollState(true);
-      } catch (err) {
-        showToast(`启动失败: ${err.message}`);
-      }
-    });
-    return;
-  }
-
   if (activeTab === 'settings') {
     const s = state.settings || {};
     const diag = state.diagnostics || {};
@@ -1436,9 +1355,15 @@ function renderActiveTab(force = false) {
         });
       }
       document.getElementById('set-theme')?.addEventListener('change', async (e) => {
-        await api('/api/settings', { method: 'POST', body: { settings: { uiTheme: e.target.value } } });
-        applyTheme();
-        showToast('已更新高对比配色方案');
+        const uiTheme = e.target.value;
+        try {
+          const result = await api('/api/settings', { method: 'POST', body: { settings: { uiTheme } } });
+          state.settings = result.settings || { ...state.settings, uiTheme };
+          applyTheme();
+          showToast('已更新高对比配色方案');
+        } catch (err) {
+          showToast(`保存配色失败：${err.message}`);
+        }
         await pollState(true);
       });
       document.getElementById('set-dock')?.addEventListener('change', async (e) => {
@@ -1507,6 +1432,7 @@ async function pollState(forceRender = false) {
       return;
     }
     if ((state.conversationId || '') !== cid) {
+      document.getElementById('btn-test-conn')?.classList.remove('is-ok', 'is-err');
       activeSelectEl = null;
       if (document.activeElement?.tagName === 'SELECT') document.activeElement.blur();
       selectGraceUntil = 0;

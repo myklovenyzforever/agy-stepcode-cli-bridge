@@ -53,8 +53,10 @@
     activeJobs: [],
     history: [],
   };
+  let stateReceivedAt = carryState?.snapshotAt ?? Date.now();
   let disposed = false;
   let dockTimer = null;
+  let liveTickTimer = null;
   let lastRenderSig = '';
   let openingSidebar = false;
   let refreshingQuota = false;
@@ -226,6 +228,24 @@
     if (totalMin < 60) return `${totalMin}m${Math.round(sec % 60)}s`;
     const h = Math.floor(totalMin / 60);
     return `${h}h${totalMin % 60}m`;
+  }
+
+  function getLiveElapsedMs(job) {
+    if (!job) return 0;
+    if (Number.isFinite(job.durationMs)) {
+      return Math.max(0, job.durationMs + Math.max(0, Date.now() - stateReceivedAt));
+    }
+    const started = Date.parse(job.startedAt || '');
+    return Number.isFinite(started) ? Math.max(0, Date.now() - started) : 0;
+  }
+
+  function syncLiveTick() {
+    if (!disposed && state.activeJobs?.length) {
+      liveTickTimer ??= setInterval(renderCapsule, 200);
+    } else if (liveTickTimer !== null) {
+      clearInterval(liveTickTimer);
+      liveTickTimer = null;
+    }
   }
 
   function deliverRpcResponses(responses) {
@@ -497,15 +517,20 @@
     const qText = quota?.available && quota.unlimited ? '无限'
       : quota?.available && remaining != null ? `余 ${remaining}%` : '';
 
-    const label = active ? `StepCode · ${mName} · ${fmtDur(active.durationMs)}` : `StepCode · ${mName}`;
+    const label = active ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}` : `StepCode · ${mName}`;
     const failureAge = Date.now() - Date.parse(latestHist?.finishedAt);
     const recentFailure = latestHist?.status === 'failed' && failureAge >= 0 && failureAge < 30_000;
     const statusClass = active ? ' running' : recentFailure ? ' failed' : '';
 
     const pending = pendingAccess.has(cid);
     const refreshTitle = failedQuotaRefreshFor === cid || quota?.error ? '额度刷新失败，点击重试' : '立即刷新 StepCode 剩余额度';
-    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${label}|${effort}|${qText}|${refreshingQuota}|${refreshTitle}`;
-    if (sig === lastRenderSig && capsuleRoot.firstChild) return;
+    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${mName}|${effort}|${qText}|${refreshingQuota}|${refreshTitle}`;
+    if (sig === lastRenderSig && capsuleRoot.firstChild) {
+      // Preserve the buttons and their focus when only the elapsed time changes.
+      const labelNode = capsuleShadow.getElementById('cap-label');
+      if (labelNode && labelNode.textContent !== label) labelNode.textContent = label;
+      return;
+    }
     lastRenderSig = sig;
 
     capsuleRoot.innerHTML = `
@@ -519,7 +544,7 @@
               <circle cx="12" cy="12" r="11.6" fill="#000000" stroke="rgba(255,255,255,0.28)" stroke-width="0.7"/>
               <path fill="#FFFFFF" d="M8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z"/>
             </svg>
-            <span>${esc(label)}</span>
+            <span id="cap-label">${esc(label)}</span>
             <span class="pill-tag">${esc(effort)}</span>
             <span class="pill-quota">${esc(qText)}</span>
           </button>
@@ -548,6 +573,7 @@
 
   ensureMounted();
   renderCapsule();
+  syncLiveTick();
   window.addEventListener('popstate', renderCapsule);
   window.addEventListener('hashchange', renderCapsule);
   window.navigation?.addEventListener('currententrychange', renderCapsule);
@@ -576,6 +602,8 @@
     updateState(next) {
       if (disposed || !next) return;
       state = next;
+      stateReceivedAt = Date.now();
+      syncLiveTick();
       // HTTP acknowledgements can arrive ahead of an older CDP snapshot already in flight.
       for (const [cid, summary] of acknowledgedAccess) {
         if (getConvSummary(cid)?.updatedAt >= summary.updatedAt) acknowledgedAccess.delete(cid);
@@ -592,6 +620,7 @@
     dispose() {
       disposed = true;
       clearInterval(dockTimer);
+      syncLiveTick();
       window.removeEventListener('popstate', renderCapsule);
       window.removeEventListener('hashchange', renderCapsule);
       window.navigation?.removeEventListener('currententrychange', renderCapsule);

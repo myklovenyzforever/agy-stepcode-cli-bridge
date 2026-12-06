@@ -60,6 +60,7 @@ const POST_ROUTES = [
   '/api/access',
   '/api/sync-config',
   '/api/refresh',
+  '/api/test-connection',
   '/api/run',
   '/api/wait',
   '/api/steer',
