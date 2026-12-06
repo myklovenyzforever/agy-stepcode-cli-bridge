@@ -37,6 +37,7 @@ let state = {
   settings: {
     defaultModel: null,
     defaultReasoningEffort: null,
+    autoMaxReasoningEffort: 'max',
     defaultSandbox: 'workspace-write',
     defaultUiLockOverride: true,
     syncToConfigToml: false,
@@ -96,6 +97,8 @@ const LIVE_POLL_MS = 1600;
 const IDLE_POLL_MS = 4800;
 const QUOTA_WARN_PERCENT = 25;
 const QUOTA_ERR_PERCENT = 10;
+const AGENT_AUTO_VALUE = '__agent_auto__';
+const AUTO_MAX_EFFORTS = ['high', 'xhigh', 'max'];
 
 // Preserve interactive UI state across 1.6s live polls so scrollbars & dropdowns never snap back
 const openDetailKeys = new Set();
@@ -307,6 +310,30 @@ function esc(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function isAgentAuto(value) {
+  return value === AGENT_AUTO_VALUE;
+}
+
+function displayModel(value, fallback = '默认') {
+  return isAgentAuto(value) ? 'Gemini 智能选择' : value || fallback;
+}
+
+function displayEffort(value, fallback = '默认') {
+  return isAgentAuto(value) ? 'Gemini 智能调档' : value || fallback;
+}
+
+function selectionBadge(job) {
+  if (job?.selectionSource === 'agent_auto') {
+    const cappedFrom = job.autoSelected?.cappedFrom;
+    const title = cappedFrom
+      ? `Gemini 智能选型 · 档位已封顶：${cappedFrom} → ${job.reasoningEffort || '默认'}`
+      : 'Gemini 智能选型';
+    return `<span class="badge selection-badge auto" title="${esc(title)}">智选</span>`;
+  }
+  if (job?.selectionSource === 'user_forced') return '<span class="badge selection-badge forced" title="用户显式指定">指定</span>';
+  return '';
 }
 
 function fmtDur(ms) {
@@ -665,7 +692,9 @@ function updateTopSub() {
   const runText = activeCount > 0
     ? `运行中 ${activeCount} 项${liveTokPerSec > 0 ? ` · ⚡ ${fmtTokPerSec(liveTokPerSec)} tok/s` : ''}`
     : '空闲';
-  el.textContent = `${accessTxt} · ${connected} · ${eff.model || '默认'} / ${eff.reasoningEffort || '默认'} · ${runText}`;
+  const topModel = eff.agentAutoModel ? `智选 (${displayModel(eff.model)})` : displayModel(eff.model);
+  const topEffort = eff.agentAutoReasoningEffort ? `智选≤${eff.maxAutoReasoningEffort || 'max'}` : displayEffort(eff.reasoningEffort);
+  el.textContent = `${accessTxt} · ${connected} · ${topModel} / ${topEffort} · ${runText}`;
 }
 
 const sandboxChoices = [
@@ -685,7 +714,7 @@ function matchesModel(m, selected) {
 
 function modelOptions(selected) {
   const models = [...(state.models || [])];
-  if (selected && !models.some((m) => matchesModel(m, selected))) models.push({ id: selected });
+  if (selected && !isAgentAuto(selected) && !models.some((m) => matchesModel(m, selected))) models.push({ id: selected });
   return models.map((m) => {
     const value = modelValue(m);
     const label = m.provider && m.provider !== state.configDefaults?.defaultProvider ? value : m.displayName || m.id;
@@ -703,7 +732,7 @@ function effortOptions(model, selected) {
 function panelConfig(cid) {
   if (cid) return state.conversationState?.conversationId === cid ? state.conversationState : state.conversationStates?.[cid] || {};
   const s = state.settings || {};
-  return { model: s.defaultModel, reasoningEffort: s.defaultReasoningEffort, sandbox: s.defaultSandbox, uiLockOverride: s.defaultUiLockOverride };
+  return { model: s.defaultModel, reasoningEffort: s.defaultReasoningEffort, autoMaxReasoningEffort: s.autoMaxReasoningEffort, sandbox: s.defaultSandbox, uiLockOverride: s.defaultUiLockOverride };
 }
 
 function renderControlBarHtml() {
@@ -713,8 +742,18 @@ function renderControlBarHtml() {
   const eff = conv.effectiveDefaults || (cid === state.conversationId ? state.effectiveDefaults : {}) || {};
   const defaultModel = (cid && settings.defaultModel) || state.configDefaults?.model || 'auto';
   const defaultEffort = (cid && settings.defaultReasoningEffort) || state.configDefaults?.defaultThinkingLevel || 'auto';
+  const defaultModelLabel = displayModel(defaultModel, 'auto');
+  const defaultEffortLabel = displayEffort(defaultEffort, 'auto');
   const sandbox = conv.sandbox || eff.sandbox || settings.defaultSandbox || 'workspace-write';
   const locked = (typeof conv.uiLockOverride === 'boolean' ? conv.uiLockOverride : settings.defaultUiLockOverride) !== false;
+  const autoModel = isAgentAuto(conv.model);
+  const autoEffort = isAgentAuto(conv.reasoningEffort);
+  const allAuto = autoModel && autoEffort;
+  const maxAutoEffort = AUTO_MAX_EFFORTS.includes(conv.autoMaxReasoningEffort)
+    ? conv.autoMaxReasoningEffort
+    : eff.maxAutoReasoningEffort || settings.autoMaxReasoningEffort || 'max';
+  const sourceLabels = { agent_auto: 'Gemini 智能选型', user_forced: '用户显式指定', ui_lock: 'UI 锁定', merged: '默认合并' };
+  const sourceLabel = sourceLabels[eff.source] || '默认配置';
 
   return `
     <section class="card">
@@ -727,6 +766,7 @@ function renderControlBarHtml() {
             <input type="checkbox" id="wb-chk-lock" ${locked ? 'checked' : ''} style="width:auto;" />
             <span>UI 选择优先覆盖</span>
           </label>
+          <button type="button" class="btn ${allAuto ? '' : 'btn-primary'}" id="wb-quick-auto" title="${allAuto ? '点击切回固定模型与档位' : '模型与档位都交给 Gemini 按任务选择'}">${allAuto ? '已开启智能选型' : '一键智能选型'}</button>
           ${cid ? '<button type="button" class="btn" id="wb-set-default">设为新对话默认</button>' : ''}
           <button type="button" class="btn" id="wb-sync-toml">同步到 config.toml</button>
         </div>
@@ -735,17 +775,30 @@ function renderControlBarHtml() {
         <div>
           <div class="muted" style="margin-bottom:4px;">当前模型（下一次调度自动采用）</div>
           <select id="wb-model-sel">
-            <option value="">默认 (${esc(defaultModel)})</option>
+            <option value="">默认 (${esc(defaultModelLabel)})</option>
+            <option value="${AGENT_AUTO_VALUE}" ${autoModel ? 'selected' : ''}>由 Gemini 智能选择（按任务匹配模型）</option>
             ${modelOptions(conv.model)}
           </select>
         </div>
         <div>
           <div class="muted" style="margin-bottom:4px;">思考档位 (Thinking Level)</div>
           <select id="wb-effort-sel">
-            <option value="">默认 (${esc(defaultEffort)})</option>
+            <option value="">默认 (${esc(defaultEffortLabel)})</option>
+            <option value="${AGENT_AUTO_VALUE}" ${autoEffort ? 'selected' : ''}>由 Gemini 智能选择（按难度调档 · 甜点 high）</option>
             ${effortOptions(conv.model || defaultModel, conv.reasoningEffort)}
           </select>
         </div>
+      </div>
+      ${autoEffort ? `
+        <div class="auto-cap-row">
+          <span class="muted">智能调档上限</span>
+          <div class="chips" id="wb-auto-max-chips">
+            ${AUTO_MAX_EFFORTS.map((level) => `<button type="button" class="chip ${maxAutoEffort === level ? 'active' : ''}" data-auto-max="${level}" title="Gemini 智能调档不超过 ${level}">${level}</button>`).join('')}
+          </div>
+        </div>` : ''}
+      <div class="effective-summary">
+        <span>当前生效：<strong>${esc(displayModel(eff.model, defaultModelLabel))}</strong> / <strong>${esc(displayEffort(eff.reasoningEffort, defaultEffortLabel))}</strong></span>
+        <span>${esc(sourceLabel)}${autoEffort ? ` · 调档上限 ≤${esc(maxAutoEffort)}` : ''}</span>
       </div>
       <div class="muted">代码模式的两个可写选项都使用 StepCode full-access 权限。</div>
       <div class="row" style="justify-content:space-between;">
@@ -1094,6 +1147,7 @@ function renderJobInspectorHtml(job, emptyMessage) {
       <div class="card-head">
         <div class="row">
           <span class="badge ${badgeCls}">${esc(badgeText)}</span>
+          ${selectionBadge(job)}
           <strong title="${esc(job.modelFullId || job.model)}">${esc(job.model || 'default')} · ${esc(job.reasoningEffort || 'default')}</strong>
           <span class="muted">${esc(job.sandbox || '')} · ${fmtDur(job.durationMs)}${speedText ? ` · <span class="speed-metric">${esc(speedText)}</span>` : ''}</span>
         </div>
@@ -1212,6 +1266,27 @@ function bindControlBarEvents() {
   document.getElementById('wb-model-sel')?.addEventListener('change', (e) => {
     void savePatch({ model: e.target.value || null });
   });
+  document.getElementById('wb-quick-auto')?.addEventListener('click', () => {
+    const cid = getCurrentConvId();
+    const conv = panelConfig(cid);
+    const settings = state.settings || {};
+    if (isAgentAuto(conv.model) && isAgentAuto(conv.reasoningEffort)) {
+      const configuredModel = state.configDefaults?.model || null;
+      const configuredEffort = state.configDefaults?.defaultThinkingLevel || null;
+      const inheritedModel = (cid && settings.defaultModel) || configuredModel;
+      const inheritedEffort = (cid && settings.defaultReasoningEffort) || configuredEffort;
+      void savePatch({
+        model: isAgentAuto(inheritedModel) ? configuredModel : inheritedModel,
+        reasoningEffort: isAgentAuto(inheritedEffort) ? configuredEffort : inheritedEffort,
+      });
+    } else {
+      void savePatch({ model: AGENT_AUTO_VALUE, reasoningEffort: AGENT_AUTO_VALUE });
+    }
+  });
+  document.getElementById('wb-auto-max-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-auto-max]');
+    if (btn) void savePatch({ autoMaxReasoningEffort: btn.getAttribute('data-auto-max') });
+  });
   document.getElementById('wb-chk-lock')?.addEventListener('change', (e) => {
     void savePatch({ uiLockOverride: Boolean(e.target.checked) });
   });
@@ -1221,6 +1296,7 @@ function bindControlBarEvents() {
     const conv = state.conversationState;
     void savePatch({
       model: conv.model, reasoningEffort: conv.reasoningEffort,
+      autoMaxReasoningEffort: conv.autoMaxReasoningEffort ?? state.settings.autoMaxReasoningEffort,
       sandbox: conv.sandbox || state.effectiveDefaults?.sandbox,
       uiLockOverride: conv.uiLockOverride ?? state.settings.defaultUiLockOverride,
     }, true);
@@ -1230,7 +1306,11 @@ function bindControlBarEvents() {
     try {
       const res = await api('/api/sync-config', { method: 'POST', body: { conversationId: cid || undefined } });
       if (res.configDefaults) state.configDefaults = res.configDefaults;
-      showToast(res.synced ? (cid ? '已将当前对话模型与档位写入 ~/.stepcode/config.toml' : '已将默认配置写入 ~/.stepcode/config.toml') : '没有可写入的模型或档位');
+      showToast(res.reason === 'agent_auto'
+        ? '智能选型/调档已开启，未写入 config.toml'
+        : res.synced
+          ? (cid ? '已将当前对话固定模型与档位写入 ~/.stepcode/config.toml' : '已将固定默认配置写入 ~/.stepcode/config.toml')
+          : '没有可写入的固定模型或档位');
       await pollState(true);
     } catch (err) {
       showToast(`同步失败: ${err.message}`);
@@ -1357,6 +1437,7 @@ function renderHistoryCard(row) {
     <button type="button" class="list-item ${row.jobId === manualSelectedJobId ? 'selected' : ''}" data-hist-id="${esc(row.jobId)}">
       <span class="row" style="justify-content:space-between;">
         <span><strong>${esc(row.model || 'default')}</strong> · <span class="muted">${esc(row.reasoningEffort || '')}</span></span>
+        ${selectionBadge(row)}
         <span class="badge ${badge}">${esc(status)} · ${fmtDur(row.durationMs)}${speedText}</span>
       </span>
       <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(row.promptPreview || '')}</span>
@@ -1433,12 +1514,14 @@ function renderHistoryGroups(groups, currentCid) {
       const summary = state.conversationStates?.[cid];
       const model = conv?.model || summary?.effectiveModel || state.settings?.defaultModel || state.configDefaults?.model || 'auto';
       const effort = conv?.reasoningEffort || summary?.effectiveReasoningEffort || state.settings?.defaultReasoningEffort || state.configDefaults?.defaultThinkingLevel || 'auto';
+      const modelText = displayModel(model, 'auto');
+      const effortText = displayEffort(effort, 'auto');
       return `
         <details class="conv-group" data-detail-key="${esc(key)}" ${isDetailOpen(key, idx < 3 || cid === currentCid) ? 'open' : ''}>
           <summary class="conv-group-head">
             <strong>${esc(label)}</strong>
             ${cid === currentCid ? '<span class="badge ok">当前对话</span>' : ''}
-            ${conv?.model || conv?.reasoningEffort ? `<span class="badge">${esc(model)} · ${esc(effort)}</span>` : ''}
+            ${conv?.model || conv?.reasoningEffort ? `<span class="badge">${esc(modelText)} · ${esc(effortText)}</span>` : ''}
             ${activeJobs.length ? `<span class="badge run">运行中 ${activeJobs.length}</span>` : ''}
             <span class="muted">${activeJobs.length + historyCount} 次调用</span>
           </summary>
@@ -1620,6 +1703,7 @@ function renderActiveTab(force = false) {
             <button type="button" class="list-item ${j.jobId === targetJob?.jobId ? 'selected' : ''}" data-pick-job="${esc(j.jobId)}">
               <span class="row" style="justify-content:space-between;">
                 <strong>${esc(j.model || 'default')} · ${esc(j.reasoningEffort || '')}</strong>
+                ${selectionBadge(j)}
                 <span class="badge run">${esc(phaseLabel(j))} · ${fmtDur(j.durationMs)}${Number(jobSpeed(j).liveTokPerSec) > 0 ? ` · ⚡ ${fmtTokPerSec(jobSpeed(j).liveTokPerSec)} tok/s` : ''}</span>
               </span>
               <span class="muted">${esc(j.lastStep || j.promptPreview || '')}</span>
@@ -1745,15 +1829,20 @@ function renderActiveTab(force = false) {
           <div class="grid-2 default-controls">
             <label class="row"><input type="checkbox" role="switch" id="set-default-stepcode" ${s.defaultStepCodeEnabled ? 'checked' : ''} />新对话默认开启 StepCode</label>
             <label>默认模型<select id="set-default-model">
-              <option value="">跟随 config.toml (${esc(state.configDefaults?.model || 'auto')})</option>
+              <option value="">跟随 config.toml (${esc(displayModel(state.configDefaults?.model, 'auto'))})</option>
+              <option value="${AGENT_AUTO_VALUE}" ${isAgentAuto(s.defaultModel) ? 'selected' : ''}>由 Gemini 智能选择（按任务匹配模型）</option>
               ${modelOptions(s.defaultModel)}
             </select></label>
             <label>默认思考档位<select id="set-default-effort">
-              <option value="">跟随 config.toml (${esc(state.configDefaults?.defaultThinkingLevel || 'auto')})</option>
+              <option value="">跟随 config.toml (${esc(displayEffort(state.configDefaults?.defaultThinkingLevel, 'auto'))})</option>
+              <option value="${AGENT_AUTO_VALUE}" ${isAgentAuto(s.defaultReasoningEffort) ? 'selected' : ''}>由 Gemini 智能选择（按难度调档 · 甜点 high）</option>
               ${effortOptions(s.defaultModel || state.configDefaults?.model, s.defaultReasoningEffort)}
             </select></label>
             <label>默认沙盒<select id="set-default-sandbox">
               ${sandboxChoices.map(([sb, label]) => `<option value="${sb}" ${s.defaultSandbox === sb ? 'selected' : ''}>${label}</option>`).join('')}
+            </select></label>
+            <label>默认智能调档上限<select id="set-default-auto-max">
+              ${AUTO_MAX_EFFORTS.map((lv) => `<option value="${lv}" ${(s.autoMaxReasoningEffort || 'max') === lv ? 'selected' : ''}>不超过 ${lv}</option>`).join('')}
             </select></label>
           </div>
         </section>
@@ -1828,6 +1917,7 @@ function renderActiveTab(force = false) {
       for (const [id, key] of Object.entries({
         'set-default-stepcode': 'defaultStepCodeEnabled', 'set-default-model': 'defaultModel',
         'set-default-effort': 'defaultReasoningEffort', 'set-default-sandbox': 'defaultSandbox',
+        'set-default-auto-max': 'autoMaxReasoningEffort',
       })) {
         document.getElementById(id)?.addEventListener('change', async (e) => {
           const value = key === 'defaultStepCodeEnabled' ? e.target.checked : e.target.value || null;

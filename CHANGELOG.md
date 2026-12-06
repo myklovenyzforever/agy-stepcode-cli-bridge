@@ -2,6 +2,17 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [1.4.0] - 2026-12-06
+
+### Gemini 智能选模与智能调档
+
+- 模型与思考档位新增「由 Gemini 智能选择」模式，支持按对话独立配置、设为新对话默认，以及 `high` / `xhigh` / `max` 三档智能调档上限。
+- 智能选模在调用方未指定模型时回退到真实 CLI 默认模型，保证额度查询、服务商鉴权与连接测试始终使用可解析的模型；UI 锁定不再阻止 Gemini 为智能项传入任务匹配值。
+- 智能调档为 Step 5 提供实测甜点档 `high`，将误传的 `off` 重映射为真正极速的 `low`，按上限钳制过高档位，并为不支持当前档位的模型自动选择最高兼容档位。
+- 任务、实时监控与历史归档记录 `selectionSource` 和 `autoSelected`，面板与胶囊展示「智选 / 指定」徽标、实际运行模型与档位，以及封顶提示。
+- `config.toml` 同步只写固定项，智能项保持原值；模型与档位均为智能模式时拒绝写入，避免内部常量进入 CLI 配置。
+- 得益于 StepCode 官方本地会话机制，Antigravity 中发起的调用在 StepCode Desktop 中也可直接同步查看与续接。
+
 ## [1.3.0] - 2026-12-06
 
 ### 胶囊与实时监控

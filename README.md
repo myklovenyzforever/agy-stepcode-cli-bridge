@@ -1,7 +1,7 @@
 # AGY-Stepcode-CLI-Bridge
 
-> Google Antigravity IDE ↔ StepCode CLI (`step --mode rpc`) 零依赖可视化桥接插件：顶栏悬浮胶囊、原生右侧控制台、按对话硬拦截开关、Step 5 模型与思考档位实时切换、科研计划实时额度监控与无上限异步续等。  
-> *Zero-dependency visual bridge connecting Google Antigravity IDE to local StepCode CLI (`stepfun/step-5` · `max`).*
+> Google Antigravity IDE ↔ StepCode CLI (`step --mode rpc`) 零依赖可视化桥接插件：顶栏悬浮胶囊、原生右侧控制台、按对话硬拦截开关、Gemini 智能选模与调档、科研计划实时额度监控与无上限异步续等。
+> *Zero-dependency visual bridge connecting Google Antigravity IDE to local StepCode CLI with Gemini smart model/effort selection.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/myklovenyzforever/agy-stepcode-cli-bridge)](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest)
@@ -31,6 +31,11 @@
 - **按对话独立隔离 + 硬门禁安全控制**
   - 每个 Antigravity 对话拥有独立的开关状态、所选模型、思考档位、读写沙盒策略与调用历史；
   - 开关关闭时后端直接返回 `403 / STEPCODE_DISABLED` 硬拦截 `stepcode_run`，杜绝后台误调用消耗额度；关闭状态下仍可正常查看模型列表、测试连接和刷新剩余额度。
+
+- **Gemini 智能选模 / 调档 + 档位封顶**
+  - 模型与思考档位均可交给 Gemini 按任务匹配；轻量问答可选 Flash，主力编码、前端、规划、写作与常规计算优先 `stepfun/step-5`；
+  - Step 5 智能调档以实测甜点档 `high` 兜底，将误传的 `off` 纠正为真正极速档 `low`，并按 `high` / `xhigh` / `max` 上限自动钳制；不支持的档位会降级到目标模型的最高兼容档；
+  - 面板一键开启智能选型，实时显示当前生效模型、档位与来源；任务卡片、详情、历史与顶栏胶囊展示「智选 / 指定」状态，封顶时可悬停查看原请求档位。
 
 - **Step 5 深度推理 + 无上限异步接力 + 大文件安全分片**
   - 默认选用 `stepfun/step-5` 与 `max` 思考档位，动态读取模型支持的思考档位并支持同步写入 `~/.stepcode/config.toml`；
@@ -86,7 +91,7 @@ node scripts/install.mjs install
 
 ### 方式三：下载 Release 压缩包直接解压（免 Git）
 
-前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.3.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
+前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.4.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
 
 ### 可选环境变量
 
@@ -111,6 +116,8 @@ node scripts/install.mjs install
   - **模型设置**：切换界面主题（高对比自动 / 纯白浅色 / 深色）、胶囊停靠位置（顶栏 / 输入栏 / 仅右侧栏）、新对话默认开关，以及当前对话的模型、思考档位、读写沙盒权限与 API 端点配置；勾选 **UI 选择优先覆盖** 后工具调用始终沿用面板选定项，点击 **同步到 config.toml** 可写回 CLI 全局默认值。
   - **刷新**：重新拉取模型目录与最新费用额度。
 
+得益于 StepCode 官方本地会话机制，Antigravity 中发起的调用在 StepCode Desktop 中也可直接同步查看与续接。
+
 ---
 
 ## Step 5 默认配置与读写权限
@@ -124,6 +131,8 @@ defaultThinkingLevel = "max"
 ```
 
 - `step-5` 与 `stepfun/step-5` 均可用于调度。模型目录优先秒读本地配置，同时在后台通过 RPC 补充完整模型元数据（若 `~/.stepcode/config.toml` 配置了外部 MCP 服务导致冷启动较慢，首次 `get_state` 最多等待 45 秒）。
+- **Gemini 智能选择与档位封顶**：在右侧面板选择「由 Gemini 智能选择」，或点击「一键智能选型」。智能选模未指定具体模型时以 `config.toml` 默认模型为兜底；智能调档默认采用 Step 5 甜点档 `high`，并受「智能调档上限」`high` / `xhigh` / `max` 约束。调用方显式传入过高档位会自动钳制，Flash 等模型不支持当前档位时自动降级到最高兼容档。
+- **同步安全**：点击「同步到 config.toml」只写入固定模型或固定档位，智能项保留 CLI 原值；模型与档位均为智能模式时不会改写文件。
 - **权限分级控制**：
   - `ask`、`review` 及 `read-only` 沙盒模式通过 CLI 工具白名单启动，仅开启 `read,grep,find,ls` 且自动拒绝非交互式写操作审批；
   - `code` 任务下的 `workspace-write` 与 `danger-full-access` 均按 StepCode 的 `full-access` 预设启动并自动批准执行，由 `cwd` 指定任务工作目录；
@@ -161,7 +170,7 @@ node --test tests/bridge.test.mjs
 
 | 工具 | 用法说明 |
 | :--- | :--- |
-| `stepcode_models` | 查看可用模型、支持的思考档位、当前对话开关状态（`stepcodeAccess`）及实时额度；传 `forceRefresh: true` 可跳过缓存刷新费用与模型 |
+| `stepcode_models` | 查看可用模型、支持的思考档位、当前对话开关状态（`stepcodeAccess`）、`effectiveDefaults.agentAutoModel` / `agentAutoReasoningEffort` / `maxAutoReasoningEffort` 及实时额度；传 `forceRefresh: true` 可跳过缓存刷新费用与模型 |
 | `stepcode_run` | 提交 `prompt`、`cwd`、`conversationId` 与可选 `files` 行号片段执行编码（`code`）、问答（`ask`）或审查（`review`），支持 `threadId` / `sessionKey` 会话续接 |
 | `stepcode_wait` | 传入 `jobId` 接力等待运行中任务、中途注入纠偏指令（`steer`）或中止任务（`cancel`）；前台单次最多等待 120 秒 |
 | `stepcode_read_slice` | 按行读取 UTF-8 或 UTF-16LE 大文件片段，配合 `endLine`、`hasMore` 分页读取 |

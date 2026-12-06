@@ -8,6 +8,7 @@
   const PORTAL_ID = 'agy-stepcode-bridge-portal';
   const QUOTA_WARN_PERCENT = 25;
   const QUOTA_ERR_PERCENT = 10;
+  const AGENT_AUTO_VALUE = '__agent_auto__';
   const phaseZhMap = {
     starting: '准备中', connecting: '启动 CLI 握手中', starting_thread: '创建会话中',
     resuming_thread: '恢复会话中', running_turn: '启动任务中', streaming: '实时输出',
@@ -53,6 +54,9 @@
     settings: {
       capsuleDockMode: 'dual',
       defaultStepCodeEnabled: false,
+      defaultModel: null,
+      defaultReasoningEffort: null,
+      autoMaxReasoningEffort: 'max',
     },
     conversationStates: {},
     stepcodeAccess: { enabled: false, conversationId: null },
@@ -101,10 +105,15 @@
     return cid && Object.hasOwn(state.conversationStates || {}, cid) ? state.conversationStates[cid] : null;
   }
 
+  function isAgentAuto(value) {
+    return value === AGENT_AUTO_VALUE;
+  }
+
   function quotaProviderForConversation(cid) {
     const conv = getConvSummary(cid);
     const eff = cid && state.stepcodeAccess?.conversationId === cid ? state.effectiveDefaults : null;
-    const model = eff?.model || conv?.effectiveModel || state.settings?.defaultModel || state.configDefaults?.model;
+    const configuredModel = !isAgentAuto(state.settings?.defaultModel) ? state.settings?.defaultModel : null;
+    const model = eff?.model || conv?.effectiveModel || configuredModel || state.configDefaults?.model;
     return eff?.provider || conv?.effectiveProvider
       || (model?.includes('/') ? model.split('/')[0] : state.configDefaults?.defaultProvider);
   }
@@ -584,10 +593,20 @@
     const latestHist = cid ? (state.history || []).find((h) => h.conversationId === cid) : null;
     const conv = getConvSummary(cid);
     const eff = cid && state.stepcodeAccess?.conversationId === cid ? state.effectiveDefaults : null;
-    const selectedModel = eff?.model || conv?.effectiveModel || state.settings?.defaultModel || state.configDefaults?.model;
+    const configuredModel = !isAgentAuto(state.settings?.defaultModel) ? state.settings?.defaultModel : null;
+    const configuredEffort = !isAgentAuto(state.settings?.defaultReasoningEffort) ? state.settings?.defaultReasoningEffort : null;
+    const selectedModel = eff?.model || conv?.effectiveModel || configuredModel || state.configDefaults?.model;
     const model = active?.model || selectedModel || 'step-5';
     const mName = shortModel(model);
-    const effort = active?.reasoningEffort || eff?.reasoningEffort || conv?.effectiveReasoningEffort || state.settings?.defaultReasoningEffort || state.configDefaults?.defaultThinkingLevel || 'max';
+    const effort = active?.reasoningEffort || eff?.reasoningEffort || conv?.effectiveReasoningEffort || configuredEffort || state.configDefaults?.defaultThinkingLevel || 'max';
+    const autoModel = Boolean(eff?.agentAutoModel ?? conv?.agentAutoModel ?? isAgentAuto(conv?.model || state.settings?.defaultModel));
+    const autoEffort = Boolean(eff?.agentAutoReasoningEffort ?? conv?.agentAutoReasoningEffort ?? isAgentAuto(conv?.reasoningEffort || state.settings?.defaultReasoningEffort));
+    const maxAutoEffort = eff?.maxAutoReasoningEffort || conv?.maxAutoReasoningEffort || state.settings?.autoMaxReasoningEffort || 'max';
+    const activeAuto = active?.selectionSource === 'agent_auto' || Boolean(active?.autoSelected?.model || active?.autoSelected?.effort);
+    const activeAutoEffort = active?.autoSelected?.effort === true || (active?.selectionSource === 'agent_auto' && !active?.autoSelected);
+    const effortTag = active
+      ? activeAutoEffort ? `智选 ${effort}` : effort
+      : autoEffort ? `智选≤${maxAutoEffort}` : effort;
     const provider = quotaProviderForConversation(cid);
     const quota = (state.quotaConversationId !== undefined && state.quotaConversationId !== cid)
       || (provider && state.quota?.provider && state.quota.provider !== provider) ? null : state.quota;
@@ -608,7 +627,7 @@
     const liveSpeed = fmtTokPerSec(active?.liveTokPerSec);
     const liveLabel = active
       ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}${liveSpeed ? ` · ${liveSpeed} tok/s` : ''}`
-      : `StepCode · ${mName}`;
+      : autoModel ? 'StepCode · 智选' : `StepCode · ${mName}`;
     const sidebarOpenFailed = failedSidebarOpenFor === cid;
     const label = openingSidebar ? '正在打开…' : liveLabel + (sidebarOpenFailed ? ' · 打开失败' : '');
     const failure = cid ? (state.recentFailures || []).find((item) => item.conversationId === cid) || latestHist : null;
@@ -624,13 +643,14 @@
     const capTitle = [
       sidebarOpenFailed ? '打开失败，可从右侧栏插件菜单进入 StepCode Bridge' : '点击直接打开右侧 StepCode Bridge 面板',
       `模型 ${fullModel} · 思考档位 ${effort}`,
+      (active ? activeAuto : autoModel || autoEffort) && '（Gemini 智能选型）',
       active && `阶段 ${phaseZhMap[active.phase] || active.phase || '执行中'}${myJobs.length > 1 ? ` · ${myJobs.length} 项任务` : ''}`,
       active?.lastStep && `最近步骤 ${active.lastStep}`,
       !active && recentFailure && `${failure.status === 'interrupted' ? '任务已中断' : '任务已失败'}${failure.error ? ` · ${failure.error}` : ''}`,
       (qText || amount) && `额度 ${[qText, amount].filter(Boolean).join(' · ')}`,
       quotaStale && '额度数据已过期，可点击刷新重试',
     ].filter(Boolean).join('\n');
-    const sig = JSON.stringify([cid, themeCls, isOn, pending, statusClass, effort, quotaText, quotaLevel, quotaStale, refreshingQuota, myJobs.length]);
+    const sig = JSON.stringify([cid, themeCls, isOn, pending, statusClass, model, effortTag, autoModel, autoEffort, maxAutoEffort, active?.selectionSource, quotaText, quotaLevel, quotaStale, refreshingQuota, myJobs.length]);
     const updatePanelButton = () => {
       const button = capsuleShadow.getElementById('cap-btn');
       if (button?.getAttribute('title') !== capTitle) button?.setAttribute('title', capTitle);
@@ -657,7 +677,7 @@
               <path fill="#FFFFFF" d="M8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z"/>
             </svg>
             <span id="cap-label">${esc(label)}</span>
-            <span class="pill-tag">${esc(effort)}</span>
+            <span class="pill-tag">${esc(effortTag)}</span>
             <span class="pill-quota${quotaLevel}${quotaStale ? ' is-stale' : ''}">${esc(quotaText)}</span>
             ${myJobs.length > 1 ? `<span class="pill-count" aria-label="另有 ${myJobs.length - 1} 项运行中">+${myJobs.length - 1}</span>` : ''}
           </button>
@@ -710,7 +730,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.3.0',
+    version: cfg.version || '1.4.0',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {

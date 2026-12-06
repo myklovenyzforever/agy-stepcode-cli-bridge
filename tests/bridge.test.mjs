@@ -10,10 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir } from '../lib/paths.mjs';
+import { AGENT_AUTO, AUTO_MAX_REASONING_EFFORTS, DEFAULT_AUTO_MAX_REASONING_EFFORT, getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir, STEP5_SWEET_SPOT_EFFORT } from '../lib/paths.mjs';
 import { fetchStepCodeQuota, normalizeBaseUrl, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
 import { estimateOutputTokens, JobRunner, normalizeTokenUsage, OutputSpeedTracker } from '../lib/job-runner.mjs';
-import { BridgeStore } from '../lib/store.mjs';
+import { BridgeStore, normalizeSettings } from '../lib/store.mjs';
 import { StepCodeBridgeHub } from '../lib/hub-service.mjs';
 import { readFileSlice } from '../lib/file-tools.mjs';
 import { LoopbackSocket } from '../lib/cdp-socket.mjs';
@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.3.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.4.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -299,6 +299,31 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
     assert.match(unauthorized.error, /鉴权失败.*HTTP 401/);
     assert.ok(paths.every((path) => path === '/desk/v2/open/cost'));
     assert.ok(!events().some((event) => event.op === 'prompt'));
+  });
+
+  await t.test('Gemini 智能选型通过 MCP 全链路返回来源与封顶', async () => {
+    await api('/api/settings', { conversationId: cid, conversationState: {
+      model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'high',
+    } });
+    try {
+      const catalog = await peer.ok('stepcode_models', { conversationId: cid });
+      assert.equal(catalog.effectiveDefaults.agentAutoModel, true);
+      assert.equal(catalog.effectiveDefaults.agentAutoReasoningEffort, true);
+      assert.equal(catalog.effectiveDefaults.maxAutoReasoningEffort, 'high');
+      const smart = await peer.ok('stepcode_run', {
+        conversationId: cid, cwd: work, mode: 'ask', prompt: 'smart auto', reasoningEffort: 'max', waitSec: 8,
+      });
+      assert.equal(smart.status, 'completed');
+      assert.equal(smart.model, 'step-5');
+      assert.equal(smart.reasoningEffort, 'high');
+      assert.equal(smart.selectionSource, 'agent_auto');
+      assert.deepEqual(smart.autoSelected, { model: true, effort: true, cappedFrom: 'max' });
+      const monitor = await api(`/api/state?conversationId=${cid}&view=monitor`);
+      assert.ok(monitor.conversationHistory.some((job) => job.jobId === smart.jobId
+        && job.selectionSource === 'agent_auto' && job.autoSelected?.cappedFrom === 'max'));
+    } finally {
+      await api('/api/settings', { conversationId: cid, conversationState: { model: null, reasoningEffort: null, autoMaxReasoningEffort: null } });
+    }
   });
 
   let thread;
@@ -698,6 +723,187 @@ test('历史筛选兼容模型 fullId 并支持 Job/Thread ID 搜索', (t) => {
   assert.deepEqual(store.listHistory({ conversationId: 'conv-history', model: 'stepfun/small' }).map((job) => job.jobId), ['job-c']);
 });
 
+function createAutoSelectionHub(t) {
+  const root = temp(), home = join(root, 'home'), data = join(root, 'data'), work = join(root, 'work');
+  for (const dir of [home, data, work]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(home, 'config.toml'), 'defaultProvider = "stepfun"\ndefaultModel = "step-5"\ndefaultThinkingLevel = "max"\n');
+  write(join(home, 'models.json'), { providers: {
+    stepfun: { baseUrl: 'https://example.com/v1', models: [
+      { id: 'step-5', thinkingLevelMap: { off: 'off', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
+      { id: 'small', reasoning: false },
+    ] },
+    step: { baseUrl: 'https://example.com/v1', models: [
+      { id: 'step-3.5-flash-2603', thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } },
+    ] },
+  } });
+  const exe = join(root, 'step.mjs');
+  writeFileSync(exe, '');
+  const hub = new StepCodeBridgeHub({ dataDir: data, env: { STEPCODE_HOME: home, STEPCODE_BIN: exe, PATH: '' } });
+  t.after(async () => { await hub.shutdown(); removeTemp(root); });
+  return { hub, home, data, work, root };
+}
+
+test('v1.4 常量、设置归一化与对话独立智能状态', (t) => {
+  assert.equal(AGENT_AUTO, '__agent_auto__');
+  assert.deepEqual(AUTO_MAX_REASONING_EFFORTS, ['high', 'xhigh', 'max']);
+  assert.equal(DEFAULT_AUTO_MAX_REASONING_EFFORT, 'max');
+  assert.equal(STEP5_SWEET_SPOT_EFFORT, 'high');
+  const settings = normalizeSettings({ defaultReasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'xhigh' });
+  assert.equal(settings.defaultReasoningEffort, AGENT_AUTO);
+  assert.equal(settings.autoMaxReasoningEffort, 'xhigh');
+  assert.equal(normalizeSettings({ autoMaxReasoningEffort: 'low' }).autoMaxReasoningEffort, 'max');
+  const { hub } = createAutoSelectionHub(t);
+  const state = hub.store.updateConversationState('auto-state', {
+    model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'high', uiLockOverride: true,
+  });
+  assert.equal(state.model, AGENT_AUTO);
+  assert.equal(state.reasoningEffort, AGENT_AUTO);
+  assert.equal(state.autoMaxReasoningEffort, 'high');
+  const inherited = hub.store.updateConversationState('auto-state', { model: null, reasoningEffort: null, autoMaxReasoningEffort: null });
+  assert.equal(inherited.model, null);
+  assert.equal(inherited.reasoningEffort, null);
+  assert.equal(inherited.autoMaxReasoningEffort, null);
+});
+
+test('智能选模与调档默认甜点档、真实模型兜底与来源元数据', (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('auto-default', {
+    model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'max', uiLockOverride: true,
+  });
+  const resolved = hub.resolveEffectiveParams({ conversationId: 'auto-default' });
+  assert.equal(resolved.model, 'step-5');
+  assert.equal(resolved.modelId, 'step-5');
+  assert.equal(resolved.provider, 'stepfun');
+  assert.equal(resolved.fullId, 'stepfun/step-5');
+  assert.equal(resolved.reasoningEffort, 'high');
+  assert.equal(resolved.agentAutoModel, true);
+  assert.equal(resolved.agentAutoReasoningEffort, true);
+  assert.equal(resolved.maxAutoReasoningEffort, 'max');
+  assert.equal(resolved.source, 'agent_auto');
+  assert.deepEqual(resolved.autoSelected, { model: true, effort: true });
+  const response = hub.conversationResponse('auto-default');
+  assert.equal(response.conversationStates['auto-default'].agentAutoModel, true);
+  assert.equal(response.conversationStates['auto-default'].agentAutoReasoningEffort, true);
+  assert.equal(response.conversationStates['auto-default'].maxAutoReasoningEffort, 'max');
+  assert.equal(response.conversationStates['auto-default'].autoMaxReasoningEffort, 'max');
+  assert.equal(response.conversationStates['auto-default'].hasCustomConfig, true);
+});
+
+test('UI 锁定下智能项接受调用方值而固定项继续锁定', (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('auto-model-lock', { model: AGENT_AUTO, reasoningEffort: 'low', uiLockOverride: true });
+  const modelAuto = hub.resolveEffectiveParams({
+    conversationId: 'auto-model-lock', model: 'step/step-3.5-flash-2603', reasoningEffort: 'max',
+  });
+  assert.equal(modelAuto.model, 'step/step-3.5-flash-2603');
+  assert.equal(modelAuto.reasoningEffort, 'low');
+  assert.equal(modelAuto.source, 'agent_auto');
+  assert.deepEqual(modelAuto.autoSelected, { model: true, effort: false });
+  hub.store.updateConversationState('auto-effort-lock', { model: 'step-5', reasoningEffort: AGENT_AUTO, uiLockOverride: true });
+  const effortAuto = hub.resolveEffectiveParams({ conversationId: 'auto-effort-lock', model: 'small', reasoningEffort: 'xhigh' });
+  assert.equal(effortAuto.model, 'step-5');
+  assert.equal(effortAuto.reasoningEffort, 'xhigh');
+  assert.deepEqual(effortAuto.autoSelected, { model: false, effort: true });
+});
+
+test('Step 5 智能调档纠正 off、按上限钳制并记录原档位', (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('step5-guard', {
+    model: 'step-5', reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'high', uiLockOverride: true,
+  });
+  const fast = hub.resolveEffectiveParams({ conversationId: 'step5-guard', reasoningEffort: 'off' });
+  assert.equal(fast.reasoningEffort, 'low');
+  assert.equal(fast.autoSelected.cappedFrom, undefined);
+  for (const requested of ['xhigh', 'max']) {
+    const capped = hub.resolveEffectiveParams({ conversationId: 'step5-guard', reasoningEffort: requested });
+    assert.equal(capped.reasoningEffort, 'high');
+    assert.equal(capped.autoSelected.cappedFrom, requested);
+  }
+});
+
+test('Flash 模型自动降级到最高不超标的兼容档位', (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('flash-auto', { model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'max' });
+  const resolved = hub.resolveEffectiveParams({
+    conversationId: 'flash-auto', model: 'step/step-3.5-flash-2603', reasoningEffort: 'xhigh',
+  });
+  assert.equal(resolved.model, 'step/step-3.5-flash-2603');
+  assert.equal(resolved.reasoningEffort, 'high');
+  assert.deepEqual(resolved.autoSelected, { model: true, effort: true });
+});
+
+test('forceModel 显式覆盖固定项并绕过 Step 5 智能 off 纠正', (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('force-override', { model: 'step-5', reasoningEffort: 'high', uiLockOverride: true });
+  const flash = hub.resolveEffectiveParams({
+    conversationId: 'force-override', forceModel: true, model: 'step/step-3.5-flash-2603', reasoningEffort: 'low',
+  });
+  assert.equal(flash.model, 'step/step-3.5-flash-2603');
+  assert.equal(flash.reasoningEffort, 'low');
+  assert.equal(flash.source, 'user_forced');
+  hub.store.updateConversationState('force-off', { model: 'step-5', reasoningEffort: AGENT_AUTO, uiLockOverride: true });
+  const off = hub.resolveEffectiveParams({ conversationId: 'force-off', forceModel: true, reasoningEffort: 'off' });
+  assert.equal(off.reasoningEffort, 'off');
+  assert.equal(off.source, 'user_forced');
+});
+
+test('config.toml 同步拒绝智能常量并只写固定项', (t) => {
+  const { hub, home } = createAutoSelectionHub(t);
+  const cfg = join(home, 'config.toml');
+  hub.store.updateConversationState('sync-auto', { model: AGENT_AUTO, reasoningEffort: AGENT_AUTO });
+  const before = readFileSync(cfg, 'utf8');
+  const skipped = hub.syncSettingsToConfigToml(hub.resolveEffectiveParams({ conversationId: 'sync-auto' }));
+  assert.equal(skipped.synced, false);
+  assert.equal(skipped.reason, 'agent_auto');
+  assert.equal(readFileSync(cfg, 'utf8'), before);
+  hub.store.updateConversationState('sync-auto', { model: AGENT_AUTO, reasoningEffort: 'low' });
+  assert.equal(hub.syncSettingsToConfigToml(hub.resolveEffectiveParams({ conversationId: 'sync-auto' })).synced, true);
+  const modelAuto = readFileSync(cfg, 'utf8');
+  assert.match(modelAuto, /defaultModel = "step-5"/);
+  assert.match(modelAuto, /defaultThinkingLevel = "low"/);
+  assert.doesNotMatch(modelAuto, /__agent_auto__/);
+  hub.store.updateConversationState('sync-auto', { model: 'step/step-3.5-flash-2603', reasoningEffort: AGENT_AUTO });
+  assert.equal(hub.syncSettingsToConfigToml(hub.resolveEffectiveParams({ conversationId: 'sync-auto' })).synced, true);
+  const effortAuto = readFileSync(cfg, 'utf8');
+  assert.match(effortAuto, /defaultProvider = "step"/);
+  assert.match(effortAuto, /defaultModel = "step-3.5-flash-2603"/);
+  assert.match(effortAuto, /defaultThinkingLevel = "low"/);
+  assert.doesNotMatch(effortAuto, /__agent_auto__/);
+});
+
+test('智能模式连接测试使用真实兜底模型并展示智选文案', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateConversationState('smart-connection', { model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'max' });
+  hub.refreshQuota = async () => ({ available: false });
+  hub.pool.checkIdleWorker = async () => true;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ id: 'step-5' }] }));
+  const result = await hub.testConnection({ conversationId: 'smart-connection' });
+  assert.equal(result.ok, true);
+  assert.equal(result.model, 'step-5');
+  assert.equal(result.reasoningEffort, 'high');
+  assert.equal(result.agentAutoModel, true);
+  assert.equal(result.agentAutoReasoningEffort, true);
+  assert.match(result.message, /智能选模（兜底 step-5） \/ 智能调档（≤max）/);
+});
+
+test('任务实时摘要、归档与历史保留智选来源和封顶信息', (t) => {
+  const { hub, work } = createAutoSelectionHub(t);
+  hub.store.createJob({
+    jobId: 'smart-job', prompt: 'smart', cwd: work, conversationId: 'smart-history', model: 'step-5', reasoningEffort: 'high',
+    selectionSource: 'agent_auto', autoSelected: { model: true, effort: true, cappedFrom: 'max' },
+  });
+  const active = hub.store.listActiveJobs()[0];
+  assert.equal(active.selectionSource, 'agent_auto');
+  assert.deepEqual(active.autoSelected, { model: true, effort: true, cappedFrom: 'max' });
+  hub.store.finishJob('smart-job', { status: 'completed', responseText: 'done' });
+  const history = hub.store.listConversationHistory('smart-history')[0];
+  assert.equal(history.selectionSource, 'agent_auto');
+  assert.deepEqual(history.autoSelected, { model: true, effort: true, cappedFrom: 'max' });
+  const archived = json(join(hub.store.paths.jobsDir, 'smart-job.json'));
+  assert.equal(archived.selectionSource, 'agent_auto');
+  assert.deepEqual(archived.autoSelected, { model: true, effort: true, cappedFrom: 'max' });
+});
+
 test('独立路径、两级 CLI 回退和超大 UTF-16LE 文件的准确行号', (t) => {
   const root = temp();
   t.after(() => removeTemp(root));
@@ -831,7 +1037,7 @@ test('胶囊轻量快照包含阶段、最近失败与补全线程元数据', as
   hub.store.createJob({ jobId: 'capsule-failed', prompt: 'failed', cwd: work, conversationId: 'capsule-conv', model: 'step-5' });
   hub.store.finishJob('capsule-failed', { status: 'failed', error: 'boom' });
   const snapshot = hub.getCapsuleSnapshot();
-  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'lastStep', 'liveTokPerSec', 'model', 'phase', 'reasoningEffort', 'startedAt'].sort());
+  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['autoSelected', 'avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'lastStep', 'liveTokPerSec', 'model', 'phase', 'reasoningEffort', 'selectionSource', 'startedAt'].sort());
   assert.equal(snapshot.activeJobs[0].phase, 'starting');
   assert.equal(snapshot.quota.provider, 'stepfun');
   assert.ok(snapshot.recentFailures.some((job) => job.jobId === 'capsule-failed'));
@@ -1096,6 +1302,128 @@ test('输入栏、聊天标题栏和固定位置回退保持顺序稳定', () =>
   assert.equal(own.parentElement, null);
 });
 
+test('面板智能选型选项、一键切换、上限与智选徽标不暴露内部常量', async () => {
+  const cid = 'panel-smart';
+  const effective = {
+    model: 'step-5', reasoningEffort: 'high', agentAutoModel: true, agentAutoReasoningEffort: true,
+    maxAutoReasoningEffort: 'xhigh', source: 'agent_auto', autoSelected: { model: true, effort: true, cappedFrom: 'max' },
+  };
+  const active = {
+    jobId: 'smart-active', conversationId: cid, status: 'running', phase: 'thinking', model: 'step-5', reasoningEffort: 'high',
+    selectionSource: 'agent_auto', autoSelected: { model: true, effort: true, cappedFrom: 'max' }, durationMs: 1000, prompt: 'smart',
+  };
+  const state = {
+    settings: { uiTheme: 'light', defaultModel: AGENT_AUTO, defaultReasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'xhigh' },
+    conversationId: cid,
+    conversationState: { conversationId: cid, model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'xhigh', effectiveDefaults: effective },
+    conversationStates: { [cid]: { conversationId: cid, enabled: true, model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'xhigh', effectiveDefaults: effective } },
+    effectiveDefaults: effective,
+    configDefaults: { defaultProvider: 'stepfun', model: 'step-5', defaultThinkingLevel: 'max' },
+    models: [{ id: 'step-5', provider: 'stepfun', fullId: 'stepfun/step-5', displayName: 'Step 5', supportedReasoningEfforts: ['off', 'low', 'high', 'xhigh', 'max'] }],
+    conversationActiveJobs: [active], activeJobs: [active], conversationHistory: [], quota: null,
+  };
+  const posts = [];
+  const { getElementById } = createSidecarWindow(cid, async (path, { method, body } = {}) => {
+    const payload = method === 'POST' && body ? JSON.parse(body) : null;
+    if (method === 'POST') posts.push({ path, body: payload });
+    if (path === '/api/settings') {
+      Object.assign(state.conversationState, payload.conversationState);
+      Object.assign(state.conversationStates[cid], payload.conversationState);
+      return Response.json({ conversationState: state.conversationState, conversationStates: state.conversationStates });
+    }
+    if (path === '/api/sync-config') return Response.json({ synced: false, reason: 'agent_auto', configDefaults: state.configDefaults });
+    if (path.startsWith('/api/job')) return Response.json({ job: active });
+    return Response.json(state);
+  });
+  await until(() => getElementById('wb-quick-auto'));
+  const html = [
+    getElementById('mon-control-slot')?.innerHTML,
+    getElementById('mon-active-slot')?.innerHTML,
+    getElementById('mon-inspector-slot')?.innerHTML,
+  ].filter(Boolean).join('\n');
+  const visible = html.replace(/<[^>]*>/g, ' ');
+  assert.match(visible, /由 Gemini 智能选择（按任务匹配模型）/);
+  assert.match(visible, /由 Gemini 智能选择（按难度调档 · 甜点 high）/);
+  assert.match(visible, /智能调档上限/);
+  assert.match(visible, /当前生效：/);
+  assert.match(visible, /智选/);
+  assert.doesNotMatch(visible, /__agent_auto__/);
+  assert.ok(getElementById('wb-auto-max-chips'));
+  getElementById('wb-quick-auto').click();
+  await until(() => posts.some((post) => post.path === '/api/settings'));
+  assert.deepEqual(posts.find((post) => post.path === '/api/settings').body.conversationState, {
+    model: 'step-5', reasoningEffort: 'max',
+  });
+  await until(() => (getElementById('wb-quick-auto')?.textContent || '').includes('一键智能选型'));
+  getElementById('wb-quick-auto').click();
+  await until(() => posts.filter((post) => post.path === '/api/settings').length >= 2);
+  assert.deepEqual(posts.filter((post) => post.path === '/api/settings').at(-1).body.conversationState, {
+    model: AGENT_AUTO, reasoningEffort: AGENT_AUTO,
+  });
+  getElementById('wb-sync-toml').click();
+  await until(() => (getElementById('toast-box')?.textContent || '').includes('未写入 config.toml'));
+  assert.doesNotMatch(getElementById('toast-box').textContent, /__agent_auto__/);
+});
+
+test('历史对话分组与调用行展示智选和指定且不暴露内部常量', async () => {
+  const cid = 'panel-smart-history';
+  const conv = { conversationId: cid, enabled: true, model: AGENT_AUTO, reasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'high' };
+  const smartRow = {
+    jobId: 'history-smart', conversationId: cid, status: 'completed', model: 'step-5', reasoningEffort: 'high', durationMs: 1000,
+    promptPreview: 'smart', selectionSource: 'agent_auto', autoSelected: { model: true, effort: true, cappedFrom: 'max' },
+  };
+  const forcedRow = {
+    jobId: 'history-forced', conversationId: cid, status: 'completed', model: 'step-5', reasoningEffort: 'max', durationMs: 1000,
+    promptPreview: 'forced', selectionSource: 'user_forced', autoSelected: null,
+  };
+  const state = {
+    settings: { uiTheme: 'light', defaultModel: AGENT_AUTO, defaultReasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'high' },
+    conversationId: cid, conversationState: conv, conversationStates: { [cid]: conv }, effectiveDefaults: {},
+    configDefaults: { defaultProvider: 'stepfun', model: 'step-5', defaultThinkingLevel: 'max' }, models: [],
+    conversationActiveJobs: [], activeJobs: [], conversationHistory: [smartRow, forcedRow], history: [smartRow, forcedRow],
+    conversationGroups: [{ conversationId: cid, state: conv, activeJobs: [], history: [smartRow, forcedRow], historyCount: 2 }],
+  };
+  const { getElementById } = createSidecarWindow(cid, async () => Response.json(state), { tab: 'history' });
+  await until(() => (getElementById('hist-list-slot')?.innerHTML || '').includes('history-smart'));
+  const visible = getElementById('hist-list-slot').innerHTML.replace(/<[^>]*>/g, ' ');
+  assert.match(visible, /Gemini 智能选择 · Gemini 智能调档/);
+  assert.match(visible, /智选/);
+  assert.match(visible, /指定/);
+  assert.doesNotMatch(visible, /__agent_auto__/);
+});
+
+test('胶囊闲置与运行态展示智选、上限和实际档位', (t) => {
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/c/current';
+  const overlay = load();
+  t.after(() => overlay.dispose());
+  const root = byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('root');
+  const effective = {
+    model: 'step-5', reasoningEffort: 'high', agentAutoModel: true, agentAutoReasoningEffort: true,
+    maxAutoReasoningEffort: 'xhigh', source: 'agent_auto', autoSelected: { model: true, effort: true },
+  };
+  const smart = {
+    ...overlay.getState(),
+    settings: { uiTheme: 'light', defaultModel: AGENT_AUTO, defaultReasoningEffort: AGENT_AUTO, autoMaxReasoningEffort: 'xhigh' },
+    conversationStates: { current: { enabled: true, updatedAt: Date.now(), effectiveModel: 'step-5', effectiveReasoningEffort: 'high', ...effective } },
+    stepcodeAccess: { conversationId: 'current', enabled: true }, effectiveDefaults: effective,
+    activeJobs: [], history: [], recentFailures: [], quota: null,
+  };
+  overlay.updateState(smart);
+  assert.match(root.innerHTML, /<span id="cap-label">StepCode · 智选<\/span>/);
+  assert.match(root.innerHTML, /<span class="pill-tag">智选≤xhigh<\/span>/);
+  assert.match(root.innerHTML, /Gemini 智能选型/);
+  assert.doesNotMatch(root.innerHTML, /__agent_auto__/);
+  overlay.updateState({ ...smart, activeJobs: [{
+    jobId: 'smart-running', conversationId: 'current', model: 'step-5', reasoningEffort: 'high', durationMs: 8000,
+    startedAt: new Date().toISOString(), phase: 'thinking', selectionSource: 'agent_auto', autoSelected: { model: true, effort: true },
+  }] });
+  assert.match(root.innerHTML, /<span id="cap-label">StepCode · step-5 · 8\.0s<\/span>/);
+  assert.match(root.innerHTML, /<span class="pill-tag">智选 high<\/span>/);
+  assert.match(root.innerHTML, /Gemini 智能选型/);
+  assert.doesNotMatch(root.innerHTML, /__agent_auto__/);
+});
+
 test('胶囊显示品牌图标、模型短名、思考档位和对应额度', () => {
   const { load, byId } = createCapsuleWindow();
   const overlay = load();
@@ -1178,13 +1506,15 @@ test('慢速额度刷新不阻塞开关，切换对话后丢弃旧额度', async
   assert.ok(deliver.mock.calls.slice(-3).every((call) => call.arguments[0][0].ok === false));
 });
 
-function createSidecarWindow(conversationId, fetch, { clipboard } = {}) {
+function createSidecarWindow(conversationId, fetch, { clipboard, tab = 'monitor' } = {}) {
   const dom = createMarkupFixture();
   const app = dom.create('app');
   const document = { documentElement: dom.create('html'), getElementById: dom.getElementById };
   const window = { location: new URL('http://localhost/panel/'), sidecar: { conversationId, fetch } };
   let poll;
-  runInNewContext(readFileSync(join(PLUGIN_ROOT, 'sidecars', 'panel', 'web', 'app.js'), 'utf8'), {
+  const source = readFileSync(join(PLUGIN_ROOT, 'sidecars', 'panel', 'web', 'app.js'), 'utf8')
+    .replace("let activeTab = 'monitor';", `let activeTab = ${JSON.stringify(tab)};`);
+  runInNewContext(source, {
     document, window, URL, URLSearchParams, performance, navigator: clipboard ? { clipboard } : undefined,
     setTimeout: () => 0, clearTimeout() {},
     setInterval(fn) { poll = fn; return 1; },
@@ -1750,7 +2080,7 @@ test('CDP 胶囊跨对话实时计时，空闲时无 DOM 更新，停止任务�
   const label = () => shadow('cap-label').textContent;
   const snapshot = context.window.__AGYStepCodeBridgeOverlay.getState();
   assert.ok(Number.isFinite(snapshot.snapshotAt));
-  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'liveTokPerSec', 'model', 'reasoningEffort', 'startedAt']);
+  assert.deepEqual(Object.keys(snapshot.activeJobs[0]).sort(), ['autoSelected', 'avgTokPerSec', 'conversationId', 'durationMs', 'jobId', 'liveTokPerSec', 'model', 'reasoningEffort', 'selectionSource', 'startedAt']);
   assert.equal(snapshot.activeJobs[0].startedAt, jobs[0].createdAt);
   assert.equal(snapshot.activeJobs[1].conversationId, 'conv-b');
   assert.deepEqual(Object.keys(snapshot.history[0]).sort(), ['conversationId', 'finishedAt', 'status']);

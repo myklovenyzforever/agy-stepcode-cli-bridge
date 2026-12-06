@@ -7,14 +7,14 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '1.3.0',
+  version: '1.4.0',
 };
 
 const TOOLS = [
   {
     name: 'stepcode_models',
     description:
-      'List locally available StepFun StepCode models, supported reasoning efforts, current UI-selected defaults, per-conversation StepCode ON/OFF switch status, ~/.stepcode/config.toml defaults, and provider cost and remaining budget.',
+      'List locally available StepFun StepCode models, supported reasoning efforts, current UI-selected defaults, per-conversation StepCode ON/OFF switch status, ~/.stepcode/config.toml defaults, and provider cost and remaining budget. effectiveDefaults includes agentAutoModel, agentAutoReasoningEffort, and maxAutoReasoningEffort so the agent can honor Gemini smart model/effort selection and its cap.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -77,11 +77,11 @@ const TOOLS = [
         },
         threadId: { type: 'string', description: 'Existing StepCode threadId to continue a conversation.' },
         sessionKey: { type: 'string', description: 'Logical session key mapped to a persistent StepCode thread.' },
-        model: { type: 'string', description: 'Optional model ID. Omit to follow the Floating Capsule / Workbench selection.' },
+        model: { type: 'string', description: 'Optional model ID. Omit to follow the Floating Capsule / Workbench selection. When effectiveDefaults.agentAutoModel is true, Gemini may pass a task-matched model without forceModel; otherwise UI-locked models remain fixed.' },
         reasoningEffort: {
           type: 'string',
           enum: [...REASONING_EFFORTS],
-          description: 'Optional reasoning effort. Omit to follow the Floating Capsule / Workbench selection.',
+          description: 'Optional reasoning effort. Omit to follow the Floating Capsule / Workbench selection. When effectiveDefaults.agentAutoReasoningEffort is true, Gemini may pass a task-matched effort without forceModel, subject to effectiveDefaults.maxAutoReasoningEffort.',
         },
         sandbox: {
           type: 'string',

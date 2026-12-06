@@ -216,6 +216,16 @@ textarea { min-height: 92px; resize: vertical; }
   font-weight: 700;
 }
 
+.auto-cap-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.auto-cap-row .chip { padding: 3px 11px; font-size: 12px; }
+.effective-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 7px 10px; border-radius: 9px;
+  background: var(--cb-accent-soft); border: 1px solid var(--cb-accent);
+  color: var(--cb-text); font-size: 12.5px; font-weight: 650;
+}
+.effective-summary strong { font-weight: 800; }
+
 .btn {
   padding: 6px 13px; border-radius: 8px;
   border: 1.5px solid var(--cb-border);
@@ -246,6 +256,8 @@ textarea { min-height: 92px; resize: vertical; }
 .badge.run { background: var(--cb-accent-soft); color: var(--cb-accent-soft-fg); border-color: var(--cb-accent); }
 .badge.warn { background: var(--cb-warn-bg); color: var(--cb-warn-fg); border-color: var(--cb-warn); }
 .badge.fail { background: var(--cb-err-bg); color: var(--cb-err-fg); border-color: var(--cb-err); }
+.selection-badge.auto { background: var(--cb-accent-soft); color: var(--cb-accent-soft-fg); border-color: var(--cb-accent); }
+.selection-badge.forced { background: var(--cb-surface-2); color: var(--cb-text); border-color: var(--cb-border); }
 .inline-warning {
   padding: 6px 9px; border-radius: 8px; border: 1px solid var(--cb-warn);
   color: var(--cb-warn-fg); background: var(--cb-warn-bg); overflow-wrap: anywhere;
