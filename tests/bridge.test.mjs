@@ -9,11 +9,12 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
+import { runInNewContext } from 'node:vm';
 import { getBridgePaths, PLUGIN_ROOT, REASONING_EFFORTS, resolveBridgeDataDir } from '../lib/paths.mjs';
 import { fetchStepCodeQuota, readLocalCatalog, resolveStepCodeLaunchSpec, StepCodeClientPool, updateProviderConfig } from '../lib/stepcode-client.mjs';
 import { readFileSlice } from '../lib/file-tools.mjs';
 import { LoopbackSocket } from '../lib/cdp-socket.mjs';
+import { CdpCapsuleInjector } from '../lib/cdp-injector.mjs';
 
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const write = (file, data) => writeFileSync(file, JSON.stringify(data, null, 2));
@@ -412,77 +413,252 @@ test('配置写入失败整体回滚，TOML 多行值和子表原样保留', (t)
   assert.equal(readLocalCatalog({ home, env: {} }).config.defaultProvider, 'custom');
 });
 
-test('宿主多次布局时胶囊停靠位置稳定', () => {
-  let mutations = 0, tick, titlebar;
+function createCapsuleWindow() {
+  let mutations = 0;
+  const timers = new Set();
   class Element {
-    constructor(id) { this.id = id; this.children = []; this.style = {}; }
+    constructor(id) {
+      this.id = id;
+      this.children = [];
+      this.parentElement = null;
+      let css = '';
+      this.style = {
+        get cssText() { return css; },
+        set cssText(value) { css = value; mutations++; },
+      };
+    }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { return this.children.at(-1) || null; }
     get nextElementSibling() {
-      const group = this.parentElement?.children || [];
-      return group[group.indexOf(this) + 1] || null;
+      const siblings = this.parentElement?.children || [];
+      return siblings[siblings.indexOf(this) + 1] || null;
     }
     get previousElementSibling() {
-      const group = this.parentElement?.children || [];
-      return group[group.indexOf(this) - 1] || null;
+      const siblings = this.parentElement?.children || [];
+      return siblings[siblings.indexOf(this) - 1] || null;
     }
+    getAttribute(name) { return name === 'style' ? this.style.cssText : null; }
+    setAttribute(name, value) { assert.equal(name, 'style'); this.style.cssText = value; }
     querySelector(selector) {
-      return selector.includes('shrink-0') ? this.lastElementChild : this.children.find((e) => '#' + e.id === selector) || null;
+      if (selector === ':scope > div.shrink-0') return this.lastElementChild;
+      for (const child of this.children) {
+        if ('#' + child.id === selector) return child;
+        const found = child.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
     }
-    querySelectorAll() { return this.children.filter((e) => e.textContent); }
+    querySelectorAll() { return this.children.filter((node) => node.textContent); }
     remove() {
-      if (this.parentElement) this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+      if (!this.parentElement) return;
+      const siblings = this.parentElement.children;
+      siblings.splice(siblings.indexOf(this), 1);
       this.parentElement = null;
+      mutations++;
     }
-    insertBefore(item, ref) {
-      assert.notEqual(item, ref);
-      item.remove();
+    insertBefore(node, ref) {
+      assert.notEqual(node, ref, 'redundant self-insertion');
+      node.remove();
       const index = ref ? this.children.indexOf(ref) : this.children.length;
-      assert.ok(index >= 0);
-      this.children.splice(index, 0, item); item.parentElement = this; mutations++;
+      assert.ok(index >= 0, 'reference is a child of this container');
+      this.children.splice(index, 0, node);
+      node.parentElement = this;
+      mutations++;
     }
-    appendChild(item) { this.insertBefore(item, null); }
+    appendChild(node) { this.insertBefore(node, null); }
     attachShadow() {
-      const content = { innerHTML: '', firstChild: true, addEventListener() {} };
-      this.shadowRoot = { getElementById: () => content };
+      let html = '';
+      const root = {
+        get firstChild() { return Boolean(html); },
+        get innerHTML() { return html; },
+        set innerHTML(value) { html = value; mutations++; },
+      };
+      this.shadowRoot = { getElementById: (id) => id === 'root' ? root : null };
       return this.shadowRoot;
     }
   }
-  const body = new Element('body'), group = new Element('actions'), composer = new Element('composer');
-  const codex = new Element('agy-codex-bridge-capsule'), usage = new Element('ag-usage-monitor-capsule');
-  titlebar = new Element('titlebar');
-  titlebar.appendChild(new Element('left')); titlebar.appendChild(group);
-  group.appendChild(usage); group.insertBefore(codex, usage);
-  const editor = new Element('editor'), auto = new Element('auto'), second = new Element('second');
+  function add(id, parent) {
+    const node = new Element(id);
+    parent?.appendChild(node);
+    return node;
+  }
+  const body = add('body');
+  const menuBar = add('window-menu', body);
+  add('menu-buttons', menuBar);
+  const controls = add('window-controls', body);
+  const pane = add('pane', body);
+  add('chat-title', pane);
+  const group = add('pane-actions', pane);
+  const usage = add('ag-usage-monitor-capsule', group);
+  const composer = add('composer', body);
+  const editor = add('editor', composer);
   editor.getBoundingClientRect = () => ({ width: 300, height: 60 });
-  auto.textContent = 'Auto'; second.textContent = 'Other';
-  composer.appendChild(editor); composer.appendChild(auto); composer.appendChild(second);
-  const document = { body, getElementById: () => null, createElement: () => new Element(),
-    querySelector: () => titlebar, querySelectorAll: () => [editor] };
-  const window = { location: { pathname: '/c/test' }, addEventListener() {}, removeEventListener() {} };
-  vm.runInNewContext(readFileSync(join(PLUGIN_ROOT,'sidecars/panel/overlay-client.js'),'utf8'),
-    { window, document, setInterval(fn) { tick = fn; return 1; }, clearInterval() {} });
-  const plugin = window.__AGYStepCodeBridgeOverlay;
-  const capsule = group.firstElementChild;
-  assert.equal(capsule.id, 'agy-stepcode-bridge-capsule');
-  function stable(container, expected) {
+  const auto = add('auto', composer);
+  auto.textContent = 'Auto';
+  const send = add('send', composer);
+  send.textContent = 'Send';
+  const byId = (id) => body.querySelector('#' + id);
+  const document = {
+    body, createElement: () => add(''), getElementById: byId,
+    querySelector(selector) {
+      if (selector === '[data-testid="title-menu-bar"]') return byId('window-menu');
+      if (selector === '[class*="@container/titlebar"]') return byId('pane');
+      return null;
+    },
+    querySelectorAll: () => [editor],
+  };
+  const window = { location: { pathname: '/c/current' }, addEventListener() {}, removeEventListener() {} };
+  const source = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/overlay-client.js'), 'utf8');
+  const context = { window, document,
+    setInterval(fn) { timers.add(fn); return fn; },
+    clearInterval(fn) { timers.delete(fn); },
+  };
+  function load() {
+    runInNewContext(source, context);
+    return window.__AGYStepCodeBridgeOverlay;
+  }
+  function tick() { for (const fn of timers) fn(); }
+  function stable(parent, children) {
+    assert.deepEqual(parent.children.map((node) => node.id), children.map((node) => node.id));
     const before = mutations;
     tick(); tick();
-    assert.equal(mutations, before); assert.deepEqual(container.children, expected);
+    assert.equal(mutations, before, 'stable ticks must not move, restyle, or redraw the capsule');
   }
-  stable(group, [capsule,codex,usage]);
-  usage.remove(); tick(); stable(group, [codex,capsule]);
-  codex.remove(); tick(); stable(group, [capsule]);
-  const initial = plugin.getState();
-  const state = { ...initial, settings: { capsuleDockMode: 'composer', uiTheme: 'dark' }, quota: { available: true, unlimited: true } };
-  composer.insertBefore(codex, auto);
-  plugin.updateState(state);
-  stable(composer, [editor,capsule,codex,auto,second]);
-  assert.match(capsule.shadowRoot.getElementById('root').innerHTML, /step-5 · max/);
-  assert.match(capsule.shadowRoot.getElementById('root').innerHTML, /UNL/);
-  titlebar = null; plugin.updateState({ ...state, settings: { capsuleDockMode: 'dual' } });
-  assert.equal(capsule.parentElement, body); assert.match(capsule.style.cssText, /right:\s*330px/);
-  plugin.dispose(); assert.equal(capsule.parentElement, null);
+  return { body, menuBar, controls, pane, group, usage, composer, editor, auto, send, add, byId, load, tick, stable, timers, context };
+}
+
+test('窗口菜单栏在两种加载顺序、热重载和卸载时保持稳定', () => {
+  const slotId = 'agy-bridge-topbar-slot';
+  for (const peerFirst of [false, true]) {
+    const { body, menuBar, controls, group, usage, add, byId, load, tick, stable, timers } = createCapsuleWindow();
+    // A previous injector can leave its capsule in a slot outside the current menu.
+    const oldSlot = add(slotId, peerFirst ? body : menuBar);
+    const stale = add('agy-stepcode-bridge-capsule', oldSlot);
+    const peer = add('agy-codex-bridge-capsule', peerFirst ? oldSlot : null);
+    let overlay = load();
+    let own = byId('agy-stepcode-bridge-capsule');
+    const slot = byId(slotId);
+    assert.equal(stale.parentElement, null);
+    assert.equal(slot === oldSlot, peerFirst);
+    assert.equal(slot.parentElement, menuBar);
+    assert.equal(menuBar.lastElementChild, slot);
+    assert.equal(menuBar.nextElementSibling, controls);
+    assert.match(slot.style.cssText, /margin-left:auto/);
+    assert.match(slot.style.cssText, /-webkit-app-region:no-drag/);
+    assert.match(own.style.cssText, /-webkit-app-region:no-drag/);
+    if (!peerFirst) {
+      stable(slot, [own]);
+      slot.insertBefore(peer, own);
+      tick();
+    }
+    stable(slot, [own, peer]);
+    stable(group, [usage]);
+    add('late-menu-item', menuBar);
+    tick();
+    assert.equal(menuBar.lastElementChild, slot);
+    overlay = load();
+    assert.equal(own.parentElement, null);
+    own = byId('agy-stepcode-bridge-capsule');
+    assert.equal(byId(slotId), slot);
+    assert.equal(timers.size, 1);
+    stable(slot, [own, peer]);
+    overlay.dispose();
+    assert.equal(byId(slotId), slot);
+    assert.deepEqual(slot.children, [peer]);
+    overlay = load();
+    peer.remove();
+    overlay.dispose();
+    assert.equal(byId(slotId), null);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(group.children, [usage]);
+  }
+});
+
+test('输入栏、聊天标题栏和固定位置回退保持顺序稳定', () => {
+  const { body, menuBar, pane, group, usage, composer, editor, auto, send, add, byId, load, tick, stable } = createCapsuleWindow();
+  const overlay = load();
+  const own = byId('agy-stepcode-bridge-capsule');
+  const peer = add('agy-codex-bridge-capsule');
+  composer.insertBefore(peer, auto);
+  const state = overlay.getState();
+  overlay.updateState({ ...state, settings: { ...state.settings, capsuleDockMode: 'composer' } });
+  stable(composer, [editor, own, peer, auto, send]);
+  assert.equal(byId('agy-bridge-topbar-slot'), null);
+  menuBar.remove();
+  group.insertBefore(peer, usage);
+  overlay.updateState(state);
+  stable(group, [own, peer, usage]);
+  usage.remove();
+  tick();
+  stable(group, [peer, own]);
+  peer.remove();
+  tick();
+  stable(group, [own]);
+  pane.id = 'obsolete-pane';
+  tick();
+  assert.equal(own.parentElement, body);
+  assert.match(own.style.cssText, /position:fixed;top:4px;right:380px;/);
+  stable(body, [...body.children]);
+  overlay.dispose();
+  assert.equal(own.parentElement, null);
+});
+
+test('胶囊显示品牌图标、模型短名、思考档位和对应额度', () => {
+  const { load, byId } = createCapsuleWindow();
+  const overlay = load();
+  const root = byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('root');
+  const asset = readFileSync(join(PLUGIN_ROOT, 'assets/logo.svg'), 'utf8');
+  const path = asset.match(/<path [^>]*\bd="([^"]+)"/)[1];
+  const base = { ...overlay.getState(), settings: { uiTheme: 'light', defaultModel: 'stepfun/step-5', defaultReasoningEffort: 'max' } };
+  const current = { conversationId: 'current', model: 'stepfun/step-5', reasoningEffort: 'max', durationMs: 2400 };
+  overlay.updateState({ ...base, quota: { available: true, primary: { remainingPercent: 90 } } });
+  assert.match(root.innerHTML, /class="pill-wrap"/);
+  assert.match(root.innerHTML, /aria-checked="false"/);
+  assert.match(root.innerHTML, /○ 关/);
+  assert.ok(root.innerHTML.includes('d="' + path + '"'));
+  assert.match(root.innerHTML, /<svg class="brand-icon" width="13" height="13"/);
+  assert.match(root.innerHTML, /<span>StepCode · step-5<\/span>\s*<span class="pill-tag">max<\/span>\s*<span class="pill-quota">余 90%<\/span>/);
+  overlay.updateState({ ...base, settings: { ...base.settings, uiTheme: 'dark' },
+    conversationStates: { current: { enabled: true } }, quota: { available: true, unlimited: true }, activeJobs: [current] });
+  assert.match(root.innerHTML, /● 开/);
+  assert.match(root.innerHTML, /class="brand-icon running"/);
+  assert.match(root.innerHTML, /class="pill-wrap running"/);
+  assert.match(root.innerHTML, /<span>StepCode · step-5 · 2\.4s<\/span>/);
+  assert.match(root.innerHTML, /class="pill-quota">无限</);
+  const failed = { conversationId: 'current', status: 'failed', finishedAt: new Date().toISOString() };
+  overlay.updateState({ ...base, history: [failed] });
+  assert.match(root.innerHTML, /class="pill-wrap failed"/);
+  overlay.updateState({ ...base, history: [{ ...failed, finishedAt: new Date(Date.now() - 31_000).toISOString() }] });
+  assert.match(root.innerHTML, /class="pill-wrap"/);
+  assert.match(root.innerHTML, /class="pill-quota"><\/span>/);
+  overlay.dispose();
+});
+
+test('CDP 状态更新将当前对话的任务耗时传入窗口胶囊', async (t) => {
+  const { context, byId } = createCapsuleWindow();
+  const settings = { enableWindowOverlay: true, capsuleDockMode: 'dual' };
+  const job = { conversationId: 'current', model: 'stepfun/step-5', reasoningEffort: 'max', durationMs: 2200 };
+  const hub = {
+    store: { getSettings: () => settings },
+    setActiveConversation() {}, upsertConversationMeta() {},
+    getConversationAccess: (conversationId) => ({ conversationId, enabled: true }),
+    resolveEffectiveParams: () => ({}),
+    getState: async () => ({ settings, conversationStates: {}, configDefaults: {}, history: [], quota: null,
+      activeJobs: [{ ...job, conversationId: 'other' }, job] }),
+  };
+  const injector = new CdpCapsuleInjector({ hub });
+  t.after(() => injector.dispose());
+  t.mock.method(injector, '_discoverTargets', async () => [{ wsUrl: 'fixture', url: 'http://localhost/c/current' }]);
+  injector._sessions.set('fixture', { connected: true, close() {},
+    evaluate: async (expr) => ({ result: { value: runInNewContext(expr, context) } }),
+  });
+  await injector.syncNow();
+  const root = byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('root');
+  assert.match(root.innerHTML, /StepCode · step-5 · 2\.2s/);
+  assert.equal(context.window.__AGYStepCodeBridgeOverlay.getState().activeJobs.length, 1);
+  job.durationMs = 4100;
+  await injector.syncNow();
+  assert.match(root.innerHTML, /StepCode · step-5 · 4\.1s/);
 });
 
 test('早期 Node 20 的回环 CDP 传输支持分片文本和掩码帧', { timeout: 4000 }, async (t) => {

@@ -1,4 +1,4 @@
-# AGY-StepCode-Bridge
+# AGY-Stepcode-CLI-Bridge
 
 在 Antigravity 顶栏打开 **StepCode** 开关，就能在当前对话中调用本机 StepCode CLI。插件默认选用 `stepfun/step-5` 和 `max` 思考档位。右侧面板集中显示当前任务、完整回复、Git 差异和费用额度。
 
@@ -27,7 +27,7 @@ CLI 按 `STEPCODE_BIN`、StepCode 目录的 `bin/step`（Windows 为 `bin/step.e
 
 ## 顶栏和右侧面板
 
-- 胶囊左端的 **ON/OFF** 控制当前 Antigravity 对话。初始默认关闭。模型、思考档位、状态点与可用额度显示在右侧。点击 **StepCode** 打开面板。
+- 窗口右上角胶囊的 **● 开 / ○ 关** 控制当前 Antigravity 对话，初始默认关闭。右侧显示 StepFun 图标、模型、思考档位和可用额度。任务运行时，图标会轻微脉动，模型名旁会显示耗时。点击 **StepCode** 打开面板。
 - 在 **模型与设置** 为新对话设默认开关。在当前对话选择模型、思考档位和权限，启用 **UI 选择优先覆盖** 后，日常工具调用直接沿用面板选择。点击 **同步到 config.toml** 可写入 CLI 默认值。
 - 在 **快速测试 / 传大文件** 提交任务，按需填写工作目录、文件和行号。在 **实时监控与问答** 查看思考进度、工具输出、追加指令或中止任务。在 **调用记录** 展开提示词、完整回复和 Git 差异。
 - 设置支持顶栏、输入栏和仅右侧栏三种停靠方式。费用和模型状态可以在开关关闭时查看。[打开 StepCode Bridge](sidecar://agy-stepcode-bridge/panel/)
@@ -52,7 +52,7 @@ defaultThinkingLevel = "max"
 
 费用请求按模型配置的 `apiKey`、认证配置的 `key`、`STEP_API_KEY` 顺序取值。支持字面密钥与环境变量引用。面板通过 Bearer 请求访问显式填写的费用端点，留空时使用 API 地址同源的 `/desk/v2/open/cost`。跨域费用端点也会收到该 provider 的凭据，请填写自己使用的计费服务地址。
 
-计费服务可返回 `code: 200`，在 `data.usage_summary` 或 `data.budget_pool_usages[0]` 中提供 `total`、`used` 和 `cost_currency`。面板显示余额、剩余百分比，以及接口提供的调用量和 Token 用量。无限额账户显示 **Unlimited**，顶栏显示 **UNL**。请求超时为 8 秒，缓存为 30 秒，点击 **刷新额度** 可立即重查。没有费用接口的服务仍可执行任务。
+计费服务可返回 `code: 200`，在 `data.usage_summary` 或 `data.budget_pool_usages[0]` 中提供 `total`、`used` 和 `cost_currency`。面板显示余额、剩余百分比，以及接口提供的调用量和 Token 用量。无限额账户显示 **Unlimited**，顶栏显示 **无限**。有限额度显示剩余百分比，例如 **余 90%**。请求超时为 8 秒，缓存为 30 秒，点击 **刷新额度** 可立即重查。没有费用接口的服务仍可执行任务。
 
 ## MCP 工具
 
@@ -69,4 +69,4 @@ defaultThinkingLevel = "max"
 
 ## 与 AGY-Codex-Bridge 共存
 
-两个插件分别注册 `stepcode` 和 `codex` MCP 服务，各自维护对话开关、Hub 和历史记录。有 usage-monitor 时胶囊按 StepCode、Codex、usage-monitor 排列。只有两个 Bridge 时，Codex 位于首位，StepCode 紧随其后。单独开启一个插件时使用对应桥接。两者均开启时，点名模型就使用该模型。需要交叉审查时可分别运行，再综合结果。
+两个插件分别注册 `stepcode` 和 `codex` MCP 服务，各自维护对话开关、Hub 和历史记录。两个胶囊共用窗口右上角的菜单栏位置，从左到右为 StepCode、Codex。usage-monitor 保留在聊天面板标题栏。如果宿主缺少窗口菜单栏，胶囊会回退到聊天标题栏或窗口右上角的固定位置。单独开启一个插件时使用对应桥接。两者均开启时，点名模型就使用该模型。需要交叉审查时可分别运行，再综合结果。

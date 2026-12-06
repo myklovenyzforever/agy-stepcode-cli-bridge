@@ -7,6 +7,20 @@
   const CAPSULE_ID = 'agy-stepcode-bridge-capsule';
   const PORTAL_ID = 'agy-stepcode-bridge-portal';
 
+  const TOPBAR_SLOT_ID = 'agy-bridge-topbar-slot';
+  const TOPBAR_SLOT_STYLE = 'margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding-right:8px;height:100%;flex-shrink:0;-webkit-app-region:no-drag;';
+  const DOCK_STYLE = 'display:inline-flex;align-items:center;position:relative;z-index:2147482000;flex-shrink:0;-webkit-app-region:no-drag;';
+  const PANE_STYLE = DOCK_STYLE + 'margin-right:6px;';
+
+  function removeEmptyTopbarSlot() {
+    const slot = document.getElementById(TOPBAR_SLOT_ID);
+    if (slot && slot.children.length === 0) slot.remove();
+  }
+
+  function setDockStyle(node, cssText) {
+    if (node.getAttribute('style') !== cssText) node.setAttribute('style', cssText);
+  }
+
   // Dispose previous hot-reloaded instance cleanly while preserving cached state
   let carryState = null;
   try {
@@ -18,6 +32,7 @@
   } catch {}
   try {
     document.getElementById(CAPSULE_ID)?.remove();
+    removeEmptyTopbarSlot();
     document.getElementById(PORTAL_ID)?.remove();
   } catch {}
 
@@ -202,6 +217,15 @@
     return s.split('/').at(-1);
   }
 
+  function fmtDur(ms) {
+    const sec = Math.max(0, Number(ms || 0) / 1000);
+    if (sec < 60) return `${sec.toFixed(1)}s`;
+    const totalMin = Math.floor(sec / 60);
+    if (totalMin < 60) return `${totalMin}m${Math.round(sec % 60)}s`;
+    const h = Math.floor(totalMin / 60);
+    return `${h}h${totalMin % 60}m`;
+  }
+
   function deliverRpcResponses(responses) {
     if (!Array.isArray(responses)) return;
     for (const item of responses) {
@@ -229,24 +253,24 @@
   // Create capsule host
   const capsuleHost = document.createElement('div');
   capsuleHost.id = CAPSULE_ID;
-  capsuleHost.style.cssText = 'display:inline-flex;align-items:center;position:relative;z-index:2147482000;flex-shrink:0;';
   const capsuleShadow = capsuleHost.attachShadow({ mode: 'open' });
 
   const CAPSULE_CSS = `
     :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
     * { box-sizing: border-box; }
+    .theme-dark, .theme-light { display: flex; }
     .theme-dark {
       color-scheme: dark;
-      --cb-bg-pill: rgba(15, 23, 42, 0.94);
-      --cb-bg-pill-hover: rgba(30, 41, 59, 0.98);
+      --cb-bg-pill: #0f172a;
+      --cb-bg-pill-hover: #1e293b;
       --cb-border: #64748b;
       --cb-text: #f8fafc;
       --cb-muted: #cbd5e1;
-      --cb-accent: #10b981;
-      --cb-accent-bg: rgba(16, 185, 129, 0.22);
-      --cb-accent-tag: #d1fae5;
-      --cb-ok: #10b981;
-      --cb-err: #fb7185;
+      --cb-accent: #38bdf8;
+      --cb-accent-bg: rgba(56, 189, 248, .18);
+      --cb-accent-tag: #bae6fd;
+      --cb-off: #e11d48;
+      --cb-failed: #fb7185;
     }
     .theme-light {
       color-scheme: light;
@@ -255,44 +279,46 @@
       --cb-border: #94a3b8;
       --cb-text: #0f172a;
       --cb-muted: #334155;
-      --cb-accent: #047857;
-      --cb-accent-bg: #d1fae5;
-      --cb-accent-tag: #064e3b;
-      --cb-ok: #047857;
-      --cb-err: #be123c;
+      --cb-accent: #0160FF;
+      --cb-accent-bg: #e0efff;
+      --cb-accent-tag: #004acc;
+      --cb-off: #dc2626;
+      --cb-failed: #e87991;
     }
     .pill-wrap {
-      display: inline-flex; align-items: center; border-radius: 999px;
-      border: 1.5px solid var(--cb-border); background: var(--cb-bg-pill);
-      backdrop-filter: blur(10px); overflow: hidden; -webkit-app-region: no-drag;
+      height: 24px; border-radius: 999px; border: 1px solid var(--cb-border);
+      display: inline-flex; align-items: center; overflow: hidden;
+      background: var(--cb-bg-pill); -webkit-app-region: no-drag;
     }
-    .pill-wrap:hover { border-color: var(--cb-accent); }
+    .pill-wrap:hover, .pill-wrap.running { border-color: var(--cb-accent); }
+    .pill-wrap.running { box-shadow: 0 0 0 2px var(--cb-accent-bg); }
+    .pill-wrap.failed { border-color: var(--cb-failed); }
+    .pill-switch, .pill { font-family: inherit; line-height: 1; }
     .pill-switch {
-      display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
-      border: none; border-right: 1.5px solid var(--cb-border); cursor: pointer;
-      font-size: 11px; font-weight: 800; color: #ffffff; background: var(--cb-err);
-      white-space: nowrap; transition: filter 120ms ease;
+      height: 100%; padding: 0 8px; font-size: 11px; font-weight: 700;
+      display: inline-flex; align-items: center; gap: 3px; border: none;
+      border-right: 1px solid var(--cb-border); cursor: pointer; white-space: nowrap;
+      background: var(--cb-off); color: #ffffff;
     }
-    .pill-switch.is-on { background: var(--cb-ok); }
-    .theme-dark .pill-switch { color: #10221d; }
+    .pill-switch.is-on { background: #059669; }
     .pill-switch:hover { filter: brightness(1.08); }
     .pill {
-      display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px;
-      border: none; background: transparent;
-      color: var(--cb-text); font-size: 12px; font-weight: 600; cursor: pointer;
-      user-select: none; transition: background 140ms ease;
-      white-space: nowrap; -webkit-app-region: no-drag;
+      height: 100%; padding: 0 9px; gap: 6px; font-size: 11.5px; font-weight: 600;
+      display: inline-flex; align-items: center; white-space: nowrap; border: none;
+      background: transparent; color: var(--cb-text); cursor: pointer; user-select: none;
     }
     .pill:hover { background: var(--cb-bg-pill-hover); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cb-ok); flex-shrink: 0; }
-    .dot.running { background: var(--cb-accent); box-shadow: 0 0 0 3px var(--cb-accent-bg); animation: pulse 1.3s infinite; }
-    .dot.failed { background: var(--cb-err); }
-    @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: .65; } }
+    button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+    .brand-icon { width: 13px; height: 13px; flex: none; color: var(--cb-accent); }
+    .brand-icon.running { animation: pulse 1.3s ease-in-out infinite; }
+    @keyframes pulse { 50% { transform: scale(1.12); opacity: .65; } }
+    @media (prefers-reduced-motion: reduce) { .brand-icon.running { animation: none; } }
     .pill-tag {
-      padding: 1px 7px; border-radius: 999px; background: var(--cb-accent-bg);
+      padding: 1px 6px; border-radius: 999px; background: var(--cb-accent-bg);
       color: var(--cb-accent-tag); border: 1px solid var(--cb-accent); font-size: 11px; font-weight: 700;
     }
     .pill-quota { color: var(--cb-muted); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .pill-quota:empty { display: none; }
   `;
 
   capsuleShadow.innerHTML = `<style>${CAPSULE_CSS}</style><div id="root"></div>`;
@@ -322,6 +348,25 @@
     return null;
   }
 
+  function dockInMenuBar(menuBar) {
+    let slot = menuBar.querySelector(`#${TOPBAR_SLOT_ID}`) || document.getElementById(TOPBAR_SLOT_ID);
+    if (!slot) {
+      slot = document.createElement('div');
+      slot.id = TOPBAR_SLOT_ID;
+    }
+    if (slot.parentElement !== menuBar || menuBar.lastElementChild !== slot) menuBar.appendChild(slot);
+    setDockStyle(slot, TOPBAR_SLOT_STYLE);
+    setDockStyle(capsuleHost, DOCK_STYLE);
+    const codexNode = slot.querySelector('#agy-codex-bridge-capsule');
+    if (codexNode) {
+      if (capsuleHost.parentElement !== slot || capsuleHost.nextElementSibling !== codexNode) {
+        slot.insertBefore(capsuleHost, codexNode);
+      }
+    } else if (capsuleHost.parentElement !== slot) {
+      slot.appendChild(capsuleHost);
+    }
+  }
+
   function ensureMounted() {
     if (disposed) return;
     const mode = state?.settings?.capsuleDockMode || 'dual';
@@ -330,10 +375,17 @@
       if (comp?.container && comp.refNode) {
         const codexComp = comp.container.querySelector('#agy-codex-bridge-capsule');
         const refNode = codexComp || comp.refNode;
+        setDockStyle(capsuleHost, PANE_STYLE);
         if (capsuleHost.parentElement !== comp.container || capsuleHost.nextElementSibling !== refNode) {
-          capsuleHost.style.cssText = 'display:inline-flex;align-items:center;position:relative;z-index:2147482000;flex-shrink:0;margin-right:6px;';
           comp.container.insertBefore(capsuleHost, refNode);
         }
+        removeEmptyTopbarSlot();
+        return;
+      }
+    } else {
+      const menuBar = document.querySelector('[data-testid="title-menu-bar"]');
+      if (menuBar) {
+        dockInMenuBar(menuBar);
         return;
       }
     }
@@ -341,28 +393,26 @@
     const titlebar = document.querySelector('[class*="@container/titlebar"]');
     const rightGroup = titlebar?.querySelector(':scope > div.shrink-0') || titlebar?.lastElementChild || null;
     if (rightGroup && rightGroup !== titlebar?.firstElementChild) {
+      setDockStyle(capsuleHost, PANE_STYLE);
       const umNode = rightGroup.querySelector('#ag-usage-monitor-capsule');
       const codexNode = rightGroup.querySelector('#agy-codex-bridge-capsule');
-      const dock = (before) => {
-        capsuleHost.style.cssText = 'display:inline-flex;align-items:center;position:relative;z-index:2147482000;flex-shrink:0;margin-right:6px;';
-        rightGroup.insertBefore(capsuleHost, before);
-      };
       if (umNode) {
         const targetBefore = codexNode || umNode;
-        if (capsuleHost.parentElement !== rightGroup || capsuleHost.nextElementSibling !== targetBefore) dock(targetBefore);
+        if (capsuleHost.parentElement !== rightGroup || capsuleHost.nextElementSibling !== targetBefore) {
+          rightGroup.insertBefore(capsuleHost, targetBefore);
+        }
       } else if (codexNode) {
-        if (capsuleHost.parentElement !== rightGroup || capsuleHost.previousElementSibling !== codexNode) dock(codexNode.nextElementSibling);
+        if (capsuleHost.parentElement !== rightGroup || capsuleHost.previousElementSibling !== codexNode) {
+          rightGroup.insertBefore(capsuleHost, codexNode.nextElementSibling);
+        }
       } else if (rightGroup.firstElementChild !== capsuleHost) {
-        dock(rightGroup.firstElementChild);
+        rightGroup.insertBefore(capsuleHost, rightGroup.firstElementChild);
       }
-      return;
+    } else {
+      setDockStyle(capsuleHost, 'position:fixed;top:4px;right:380px;z-index:2147482000;display:inline-flex;align-items:center;-webkit-app-region:no-drag;');
+      if (capsuleHost.parentElement !== document.body) document.body.appendChild(capsuleHost);
     }
-
-    // Fallback fixed top-right pill
-    if (capsuleHost.parentElement !== document.body) {
-      capsuleHost.style.cssText = 'position:fixed;top:9px;right:330px;z-index:2147482000;display:inline-flex;align-items:center;';
-      document.body.appendChild(capsuleHost);
-    }
+    removeEmptyTopbarSlot();
   }
 
   async function toggleStepCodeAccess() {
@@ -409,28 +459,34 @@
     const mName = shortModel(active?.model || conv?.effectiveModel || eff?.model || state.settings?.defaultModel || state.configDefaults?.model || 'step-5');
     const effort = active?.reasoningEffort || conv?.effectiveReasoningEffort || eff?.reasoningEffort || state.settings?.defaultReasoningEffort || state.configDefaults?.defaultThinkingLevel || 'max';
     const quota = state.quota;
-    const qText = quota?.available ? (quota.unlimited ? 'UNL' : `${quota.primary.remainingPercent}%`) : '';
-    const label = 'StepCode';
-    let dotCls = isOn ? 'dot' : 'dot failed';
-    if (active) dotCls = 'dot running';
-    else if (isOn && latestHist?.status === 'failed' && Date.now() - Date.parse(latestHist.finishedAt || 0) < 30000) dotCls = 'dot failed';
+    const remaining = quota?.primary?.remainingPercent;
+    const qText = quota?.available && quota.unlimited ? '无限'
+      : quota?.available && remaining != null ? `余 ${remaining}%` : '';
+
+    const label = active ? `StepCode · ${mName} · ${fmtDur(active.durationMs)}` : `StepCode · ${mName}`;
+    const failureAge = Date.now() - Date.parse(latestHist?.finishedAt);
+    const recentFailure = latestHist?.status === 'failed' && failureAge >= 0 && failureAge < 30_000;
+    const statusClass = active ? ' running' : recentFailure ? ' failed' : '';
 
     const pending = pendingAccess.has(cid);
-    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${dotCls}|${mName}|${effort}|${qText}`;
+    const sig = `${cid}|${themeCls}|${isOn}|${pending}|${statusClass}|${label}|${effort}|${qText}`;
     if (sig === lastRenderSig && capsuleRoot.firstChild) return;
     lastRenderSig = sig;
 
     capsuleRoot.innerHTML = `
       <div class="${themeCls}">
-        <div class="pill-wrap">
-          <button type="button" role="switch" aria-checked="${isOn}" class="pill-switch ${isOn ? 'is-on' : ''}" id="cap-switch" ${pending ? 'disabled' : ''} title="${isOn ? '关闭当前对话的 StepCode 调用' : '开启当前对话的 StepCode 调用'}">
-            <span>${isOn ? 'ON' : 'OFF'}</span>
+        <div class="pill-wrap${statusClass}">
+          <button type="button" role="switch" aria-checked="${isOn}" aria-label="当前对话的 StepCode 开关" class="pill-switch ${isOn ? 'is-on' : ''}" id="cap-switch" ${pending ? 'disabled' : ''} title="${isOn ? '关闭当前对话的 StepCode 调用' : '开启当前对话的 StepCode 调用'}">
+            <span>${isOn ? '● 开' : '○ 关'}</span>
           </button>
           <button type="button" class="pill" id="cap-btn" title="点击直接打开右侧 StepCode Bridge 面板">
-            <span class="${dotCls}"></span>
+            <svg class="brand-icon${active ? ' running' : ''}" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+              <defs><linearGradient id="stepfun-blue" x2="100%" y2="100%"><stop stop-color="#01A9FF"/><stop offset="1" stop-color="#0160FF"/></linearGradient></defs>
+              <path fill="url(#stepfun-blue)" fill-rule="evenodd" d="M22.012 0h1.032v.927H24v.968h-.956V3.78h-1.032V1.896h-1.878v-.97h1.878V0zM2.6 12.371V1.87h.969v10.502h-.97zm10.423.66h10.95v.918h-6.208v9.579h-4.742V13.03zM5.629 3.333v12.356H0v4.51h10.386V8L20.859 8l-.003-4.668-15.227.001z"/>
+            </svg>
             <span>${esc(label)}</span>
-            <span class="pill-tag">${esc(mName)} · ${esc(effort)}</span>
-            ${qText ? `<span class="pill-quota">${esc(qText)}</span>` : ''}
+            <span class="pill-tag">${esc(effort)}</span>
+            <span class="pill-quota">${esc(qText)}</span>
           </button>
         </div>
       </div>
@@ -495,7 +551,8 @@
       window.removeEventListener('hashchange', renderCapsule);
       window.navigation?.removeEventListener('currententrychange', renderCapsule);
       if (routeFrame !== null) window.cancelAnimationFrame(routeFrame);
-      try { capsuleHost.remove(); } catch {}
+      capsuleHost.remove();
+      removeEmptyTopbarSlot();
       try { document.getElementById(PORTAL_ID)?.remove(); } catch {}
       delete window[GLOBAL_KEY];
     },

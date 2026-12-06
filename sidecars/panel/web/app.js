@@ -404,7 +404,7 @@ function mountShell() {
   rootEl.innerHTML = `
     <header class="topbar">
       <div class="brand">
-        <img src="/logo.svg" width="32" height="32" alt="" />
+        <img src="/logo.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;" />
         <div>
           <h1>AGY-StepCode-Bridge</h1>
           <div class="sub" id="top-sub">正在连接本地 StepCode RPC...</div>
