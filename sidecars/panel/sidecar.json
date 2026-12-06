@@ -1,0 +1,20 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "AGY-StepCode-Bridge",
+  "description": "StepCode 模型、思考档位、实时任务与费用额度。",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "StepCode Bridge",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "StepCode Bridge"
+      }
+    ]
+  }
+}

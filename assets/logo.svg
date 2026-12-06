@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="StepCode Bridge">
+  <rect x="13" y="13" width="102" height="102" rx="24" fill="#082f29"/>
+  <path d="M36 86h17V66h20V46h19" fill="none" stroke="#059669" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33 81h17V61h20V41h19" fill="none" stroke="#6ee7b7" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M78 74l10 8-10 8" fill="none" stroke="#10b981" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "stepcode": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/server.mjs"
+      ],
+      "env": {
+        "AGY_STEPCODE_PLUGIN_ROOT": "${PLUGIN_ROOT}",
+        "AGY_STEPCODE_PLUGIN_DATA": "${PLUGIN_DATA}"
+      }
+    }
+  }
+}

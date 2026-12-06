@@ -1,0 +1,35 @@
+{
+  "name": "agy-stepcode-cli-bridge",
+  "version": "1.0.0",
+  "description": "Antigravity to StepCode CLI (Step 5 max) bridge with topbar floating capsule, native Right Sidecar panel, per-conversation ON/OFF hard gate, live model & thinking level switcher, custom API/URL & live cost quota viewer, large-file slice reader, and unlimited async job control.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/myklovenyzforever/agy-stepcode-cli-bridge.git"
+  },
+  "homepage": "https://github.com/myklovenyzforever/agy-stepcode-cli-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "stepcode",
+    "stepfun",
+    "mcp",
+    "sidecar"
+  ],
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/bridge.test.mjs",
+    "install-plugin": "node scripts/install.mjs install",
+    "doctor": "node scripts/install.mjs doctor"
+  }
+}
