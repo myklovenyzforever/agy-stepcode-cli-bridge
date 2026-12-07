@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.4.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.5.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -743,7 +743,7 @@ function createAutoSelectionHub(t) {
   return { hub, home, data, work, root };
 }
 
-test('v1.4 常量、设置归一化与对话独立智能状态', (t) => {
+test('智能选模常量、设置归一化与对话独立智能状态', (t) => {
   assert.equal(AGENT_AUTO, '__agent_auto__');
   assert.deepEqual(AUTO_MAX_REASONING_EFFORTS, ['high', 'xhigh', 'max']);
   assert.equal(DEFAULT_AUTO_MAX_REASONING_EFFORT, 'max');
@@ -1052,36 +1052,64 @@ test('胶囊轻量快照包含阶段、最近失败与补全线程元数据', as
 // Register IDs from the actual rendered markup and dispatch native click events to their listeners.
 function createMarkupFixture(onWrite = () => {}) {
   const nodes = new Map();
+  const matches = (node, selector) => {
+    if (selector.startsWith('#')) return node.id === selector.slice(1);
+    if (selector === '[data-scroll-key]') return Boolean(node.getAttribute('data-scroll-key'));
+    if (selector.startsWith('[data-scroll-key^="')) return (node.getAttribute('data-scroll-key') || '').startsWith(selector.slice(19, -2));
+    if (selector === 'details[data-detail-key]') return Boolean(node.getAttribute('data-detail-key'));
+    if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
+    return false;
+  };
   class MarkupNode extends EventTarget {
-    constructor(id) {
+    constructor(id = '') {
       super();
       this.id = id;
       this.attributes = new Map();
       this.dataset = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.scrollHeight = 0;
+      this.clientHeight = 0;
       const classes = new Set();
       this.classList = {
         add: (...names) => names.forEach((name) => classes.add(name)),
         remove: (...names) => names.forEach((name) => classes.delete(name)),
         contains: (name) => classes.has(name),
+        toggle: (name, force) => {
+          const enabled = force === undefined ? !classes.has(name) : Boolean(force);
+          if (enabled) classes.add(name); else classes.delete(name);
+          return enabled;
+        },
       };
       this.children = [];
       this.html = '';
       this.text = '';
-      this.disabled = false;
-      nodes.set(id, this);
+      if (id) nodes.set(id, this);
     }
     remove() {
-      for (const child of this.children) child.remove();
-      nodes.delete(this.id);
+      for (const child of [...this.children]) child.remove();
+      if (this.id && nodes.get(this.id) === this) nodes.delete(this.id);
+      if (this.parentElement) {
+        const siblings = this.parentElement.children;
+        siblings.splice(siblings.indexOf(this), 1);
+        this.parentElement = null;
+      }
     }
     set innerHTML(markup) {
-      for (const child of this.children) child.remove();
+      for (const child of [...this.children]) child.remove();
       this.html = markup;
       this.children = [];
-      for (const [tag, id, content] of markup.matchAll(/<[a-z][^<>]*?\sid="([^"]+)"[^<>]*>([^<]*)/gi)) {
+      for (const [, tag, content] of markup.matchAll(/<([a-z][^<>]*)>([^<]*)/gi)) {
+        const id = tag.match(/\sid="([^"]+)"/i)?.[1] || '';
+        const scrollKey = tag.match(/\sdata-scroll-key="([^"]+)"/i)?.[1] || '';
+        const detailKey = tag.match(/\sdata-detail-key="([^"]+)"/i)?.[1] || '';
+        if (!id && !scrollKey && !detailKey) continue;
         const child = new MarkupNode(id);
-        child.disabled = /\sdisabled(?:\s|>)/.test(tag);
+        child.disabled = /\sdisabled(?:\s|$)/i.test(tag);
         child.text = content;
+        for (const [, name, value] of tag.matchAll(/([:\w-]+)="([^"]*)"/g)) child.setAttribute(name, value);
         child.parentElement = this;
         this.children.push(child);
       }
@@ -1094,13 +1122,25 @@ function createMarkupFixture(onWrite = () => {}) {
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     setAttribute(name, value) { this.attributes.set(name, value); }
     removeAttribute(name) { this.attributes.delete(name); }
-    querySelector(selector) { return this.children.find((child) => '#' + child.id === selector) || null; }
-    querySelectorAll() { return []; }
+    contains(node) {
+      for (let cur = node; cur; cur = cur.parentElement) if (cur === this) return true;
+      return false;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    querySelectorAll(selector) {
+      const found = [];
+      for (const child of this.children) {
+        if (matches(child, selector)) found.push(child);
+        found.push(...child.querySelectorAll(selector));
+      }
+      return found;
+    }
     replaceWith(node) {
       const siblings = this.parentElement.children;
       siblings[siblings.indexOf(this)] = node;
       node.parentElement = this.parentElement;
-      nodes.set(node.id, node);
+      if (node.id) nodes.set(node.id, node);
+      if (this.id && nodes.get(this.id) === this) nodes.delete(this.id);
     }
     click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   }
@@ -1125,6 +1165,14 @@ function createCapsuleWindow() {
       this.style = {
         get cssText() { return css; },
         set cssText(value) { css = value; mutations++; },
+        get display() { return css.match(/(?:^|;)\s*display\s*:\s*([^;]+)/i)?.[1]?.trim() || ''; },
+        set display(value) {
+          const pattern = /(^|;)\s*display\s*:\s*[^;]*/i;
+          css = pattern.test(css)
+            ? css.replace(pattern, (_match, separator) => `${separator}display:${value}`)
+            : `${css}${css ? ';' : ''}display:${value}`;
+          mutations++;
+        },
       };
     }
     get firstElementChild() { return this.children[0] || null; }
@@ -1138,7 +1186,10 @@ function createCapsuleWindow() {
       return siblings[siblings.indexOf(this) - 1] || null;
     }
     getAttribute(name) { return name === 'style' ? this.style.cssText : null; }
-    setAttribute(name, value) { assert.equal(name, 'style'); this.style.cssText = value; }
+    setAttribute(name, value) {
+      assert.equal(name, 'style');
+      this.style.cssText = value;
+    }
     querySelector(selector) {
       if (selector === ':scope > div.shrink-0') return this.lastElementChild;
       for (const child of this.children) {
@@ -1392,6 +1443,92 @@ test('历史对话分组与调用行展示智选和指定且不暴露内部常�
   assert.doesNotMatch(visible, /__agent_auto__/);
 });
 
+test('胶囊经 CDP 一键隐藏并记忆 composer，右侧面板可立即恢复', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateSettings({ capsuleDockMode: 'composer', enableWindowOverlay: true });
+  let settingsChanged = 0;
+  const httpBridge = new HttpBridgeServer({ hub, onSettingsChanged: () => { settingsChanged++; } });
+  await assert.rejects(
+    httpBridge.dispatchApi('POST', '/api/capsule-visibility', {}, { visible: 'false' }),
+    (err) => err.statusCode === 400,
+  );
+
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/c/capsule-visibility';
+  const overlay = load();
+  overlay.updateState({ ...overlay.getState(), settings: { ...overlay.getState().settings, capsuleDockMode: 'composer', enableWindowOverlay: true } });
+  const injector = new CdpCapsuleInjector({ hub, httpBridge });
+  connectCapsuleWindow(injector, context);
+  t.after(() => injector.dispose());
+  const host = byId('agy-stepcode-bridge-capsule');
+  const hide = host.shadowRoot.getElementById('cap-hide');
+  assert.match(hide.getAttribute('title'), /右侧 StepCode Bridge 面板/);
+  hide.click();
+  hide.click();
+  assert.equal(host.style.display, 'none');
+  const queue = context.window.__AGYStepCodeBridgeConfig.rpcQueue;
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].method, 'POST');
+  assert.equal(queue[0].path, '/api/capsule-visibility');
+  assert.equal(queue[0].body.visible, false);
+  await injector._drainRpcQueues();
+  await until(() => byId('agy-stepcode-bridge-capsule') === null);
+  assert.equal(hub.store.getSettings().enableWindowOverlay, false);
+  assert.equal(hub.store.getSettings().capsuleDockMode, 'composer');
+  assert.equal(settingsChanged, 1);
+
+  const cid = 'capsule-panel';
+  const posts = [];
+  const panelState = {
+    settings: hub.store.getSettings(), models: [], diagnostics: {}, effectiveDefaults: {}, conversationId: cid,
+    conversationActiveJobs: [], conversationHistory: [], threads: [],
+  };
+  const { getElementById } = createSidecarWindow(cid, async (path, { method, body }) => {
+    if (path === '/api/capsule-visibility') {
+      const payload = JSON.parse(body);
+      posts.push({ method, body: payload });
+      const result = await httpBridge.dispatchApi(method, path, {}, payload);
+      panelState.settings = result.settings;
+      return Response.json(result);
+    }
+    return Response.json(panelState);
+  }, { tab: 'settings' });
+  await until(() => getElementById('set-dock'));
+  assert.match(getElementById('tab-content').innerHTML, /<option value="sidebar" selected>/);
+  assert.equal(getElementById('btn-toggle-capsule').textContent, '显示胶囊');
+  getElementById('btn-toggle-capsule').click();
+  await until(() => getElementById('btn-toggle-capsule')?.textContent === '隐藏胶囊');
+  assert.deepEqual(posts, [{ method: 'POST', body: { visible: true } }]);
+  assert.equal(hub.store.getSettings().enableWindowOverlay, true);
+  assert.equal(hub.store.getSettings().capsuleDockMode, 'composer');
+  assert.match(getElementById('tab-content').innerHTML, /<option value="composer" selected>/);
+  assert.match(getElementById('toast-box').textContent, /已恢复显示主窗口悬浮胶囊/);
+  assert.equal(settingsChanged, 2);
+
+  hub.store.updateSettings({ capsuleDockMode: 'sidebar', enableWindowOverlay: false });
+  const restored = await httpBridge.dispatchApi('POST', '/api/capsule-visibility', {}, { visible: true });
+  assert.equal(restored.visible, true);
+  assert.equal(restored.settings.capsuleDockMode, 'dual');
+  await httpBridge.dispatchApi('POST', '/api/settings', {}, { settings: { uiTheme: 'dark' } });
+  assert.equal(settingsChanged, 4);
+});
+
+test('胶囊隐藏请求失败时立即恢复 DOM，且重复点击只提交一次', async () => {
+  const { context, byId, load } = createCapsuleWindow();
+  const overlay = load();
+  const host = byId('agy-stepcode-bridge-capsule');
+  const hide = host.shadowRoot.getElementById('cap-hide');
+  hide.click();
+  hide.click();
+  assert.equal(host.style.display, 'none');
+  const queue = context.window.__AGYStepCodeBridgeConfig.rpcQueue;
+  assert.equal(queue.length, 1);
+  overlay.deliverRpcResponses([{ id: queue[0].id, ok: false, status: 500, error: 'temporary failure' }]);
+  await until(() => host.style.display !== 'none');
+  assert.equal(byId('agy-stepcode-bridge-capsule'), host);
+  assert.ok(host.shadowRoot.getElementById('cap-hide'));
+});
+
 test('胶囊闲置与运行态展示智选、上限和实际档位', (t) => {
   const { context, byId, load } = createCapsuleWindow();
   context.location.pathname = '/c/current';
@@ -1509,8 +1646,13 @@ test('慢速额度刷新不阻塞开关，切换对话后丢弃旧额度', async
 function createSidecarWindow(conversationId, fetch, { clipboard, tab = 'monitor' } = {}) {
   const dom = createMarkupFixture();
   const app = dom.create('app');
-  const document = { documentElement: dom.create('html'), getElementById: dom.getElementById };
-  const window = { location: new URL('http://localhost/panel/'), sidecar: { conversationId, fetch } };
+  const document = {
+    documentElement: dom.create('html'), getElementById: dom.getElementById,
+    querySelectorAll: (selector) => app.querySelectorAll(selector), activeElement: null,
+  };
+  const window = Object.assign(new EventTarget(), {
+    location: new URL('http://localhost/panel/'), sidecar: { conversationId, fetch },
+  });
   let poll;
   const source = readFileSync(join(PLUGIN_ROOT, 'sidecars', 'panel', 'web', 'app.js'), 'utf8')
     .replace("let activeTab = 'monitor';", `let activeTab = ${JSON.stringify(tab)};`);
@@ -1800,6 +1942,66 @@ test('任务详情展示首字、1M 上下文与按文件补丁并支持复制',
   poll();
   await until(() => inspector().includes('会话累计花费'));
   assert.doesNotMatch(inspector(), /单次花费/);
+});
+
+test('任务详情与全局悬浮栈支持双向跳转，回顶后流式轮询不再吸底', async () => {
+  const cid = 'panel-scroll';
+  const job = {
+    jobId: 'scroll-job', conversationId: cid, status: 'running', phase: 'streaming',
+    model: 'step-5', reasoningEffort: 'max', durationMs: 1000, updatedAt: new Date().toISOString(),
+    prompt: 'scroll', liveText: 'first reply',
+  };
+  const state = {
+    settings: { uiTheme: 'light', enableWindowOverlay: true, capsuleDockMode: 'dual' },
+    models: [], diagnostics: { connected: true }, effectiveDefaults: {}, conversationId: cid,
+    conversationActiveJobs: [job], activeJobs: [job], conversationHistory: [], history: [job],
+  };
+  let copied = '';
+  const { app, document, getElementById, poll } = createSidecarWindow(cid, async (path) => {
+    if (path.startsWith('/api/job?')) return Response.json({ job });
+    return Response.json(state);
+  }, { clipboard: { writeText: async (text) => { copied = text; } } });
+  const inspector = () => getElementById('mon-inspector-slot')?.innerHTML || '';
+  await until(() => inspector().includes('btn-inspector-top'));
+  assert.match(app.innerHTML, /class="scroll-fab-stack"/);
+  assert.match(inspector(), /id="btn-copy-reply-bottom"[^>]*>复制回复<\/button>/);
+  assert.match(inspector(), /id="btn-inspector-top"[^>]*>↑ 到顶部<\/button>/);
+
+  const page = document.documentElement;
+  const reply = () => document.querySelectorAll('[data-scroll-key^="reply-pre:"]')[0];
+  Object.assign(page, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1500 });
+  Object.assign(reply(), { scrollHeight: 1000, clientHeight: 300, scrollTop: 900 });
+  app.dispatchEvent(new Event('scroll'));
+  assert.equal(getElementById('btn-scroll-top').hidden, false);
+  assert.equal(getElementById('btn-scroll-bottom').hidden, true);
+
+  getElementById('btn-inspector-top').click();
+  assert.equal(page.scrollTop, 0);
+  assert.equal(reply().scrollTop, 0);
+  assert.equal(getElementById('btn-scroll-top').hidden, true);
+  assert.equal(getElementById('btn-scroll-bottom').hidden, false);
+
+  Object.assign(page, { scrollTop: 1500 });
+  Object.assign(reply(), { scrollTop: 900 });
+  app.dispatchEvent(new Event('scroll'));
+  getElementById('btn-scroll-top').click();
+  assert.equal(page.scrollTop, 0);
+  assert.equal(reply().scrollTop, 0);
+
+  job.liveText = 'first reply with streamed continuation';
+  job.updatedAt = new Date(Date.now() + 1000).toISOString();
+  poll();
+  await until(() => inspector().includes('streamed continuation'));
+  assert.equal(page.scrollTop, 0, 'stream polling must not pull a reader back to the bottom');
+  assert.equal(reply().scrollTop, 0);
+  assert.equal(getElementById('btn-scroll-bottom').hidden, false);
+
+  getElementById('btn-scroll-bottom').click();
+  assert.equal(page.scrollTop, page.scrollHeight);
+  assert.equal(reply().scrollTop, reply().scrollHeight);
+  assert.equal(getElementById('btn-scroll-bottom').hidden, true);
+  getElementById('btn-copy-reply-bottom').click();
+  await until(() => copied === job.liveText);
 });
 
 test('面板切换同名模型时隐藏异源额度并校验端点预览', async () => {

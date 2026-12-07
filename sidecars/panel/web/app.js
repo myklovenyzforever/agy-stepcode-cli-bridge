@@ -170,6 +170,10 @@ function isNearBottom(el, threshold = 36) {
   return (el?.scrollHeight ?? 0) - (el?.scrollTop ?? 0) - (el?.clientHeight ?? 0) <= threshold;
 }
 
+function isNearTop(el, threshold = 64) {
+  return (el?.scrollTop ?? 0) <= threshold;
+}
+
 function primaryScrollBoxes() {
   const boxes = Array.from(document.querySelectorAll?.('[data-scroll-key^="reply-pre:"]') || []);
   if (activeTab === 'history' && !manualSelectedJobId) {
@@ -180,10 +184,15 @@ function primaryScrollBoxes() {
 }
 
 function updateScrollBottomButton() {
-  const button = document.getElementById('btn-scroll-bottom');
-  if (!button) return;
-  button.hidden = isNearBottom(pageScroller(), 64) &&
-    primaryScrollBoxes().every((box) => isNearBottom(box, 48));
+  const topButton = document.getElementById('btn-scroll-top');
+  const bottomButton = document.getElementById('btn-scroll-bottom');
+  const boxes = primaryScrollBoxes();
+  if (topButton) {
+    topButton.hidden = isNearTop(pageScroller(), 64) && boxes.every((box) => isNearTop(box, 48));
+  }
+  if (bottomButton) {
+    bottomButton.hidden = isNearBottom(pageScroller(), 64) && boxes.every((box) => isNearBottom(box, 48));
+  }
 }
 
 function setScrollTop(el, top) {
@@ -224,6 +233,17 @@ function handleScroll(event) {
   const target = event.target?.getAttribute?.('data-scroll-key') ? event.target : scroller;
   if (target && target.scrollTop !== lastScrollTops.get(target)) {
     recordManualScroll(target, scroller);
+  }
+  updateScrollBottomButton();
+}
+
+function scrollToTop() {
+  followBottom = false;
+  const scroller = pageScroller();
+  if (scroller) setScrollTop(scroller, 0);
+  for (const box of primaryScrollBoxes()) {
+    setScrollTop(box, 0);
+    rememberBoxScroll(box, false, true);
   }
   updateScrollBottomButton();
 }
@@ -520,11 +540,15 @@ function mountShell() {
     </header>
     <section class="access-banner" id="access-banner"></section>
     <main id="tab-content"></main>
-    <button type="button" class="scroll-bottom-fab" id="btn-scroll-bottom" hidden aria-label="一键下滑到底" title="一键下滑到最底部查看最新进度与回复">↓ 一键到底</button>
+    <div class="scroll-fab-stack">
+      <button type="button" class="scroll-top-fab" id="btn-scroll-top" hidden aria-label="一键回到顶部" title="一键回到面板最顶部">↑ 一键到顶</button>
+      <button type="button" class="scroll-bottom-fab" id="btn-scroll-bottom" hidden aria-label="一键下滑到底" title="一键下滑到最底部查看最新进度与回复">↓ 一键到底</button>
+    </div>
     <div class="toast" id="toast-box" role="status" hidden></div>
   `;
 
   updateAccessBanner();
+  document.getElementById('btn-scroll-top')?.addEventListener?.('click', scrollToTop);
   document.getElementById('btn-scroll-bottom')?.addEventListener?.('click', scrollToBottom);
   window.addEventListener?.('scroll', handleScroll, { passive: true });
   window.addEventListener?.('resize', updateScrollBottomButton, { passive: true });
@@ -609,6 +633,10 @@ function currentAccess(cid) {
   return state.conversationStates?.[cid]?.enabled ?? state.settings?.defaultStepCodeEnabled;
 }
 
+function isCapsuleVisible(s = state.settings) {
+  return Boolean(s?.enableWindowOverlay !== false && s?.capsuleDockMode !== 'sidebar');
+}
+
 function applyConfigResponse(res, cid) {
   if (cid !== getCurrentConvId()) return false;
   if (res.conversationState && state.conversationState?.conversationId === cid &&
@@ -618,6 +646,7 @@ function applyConfigResponse(res, cid) {
   for (const key of ['settings', 'conversationStates', 'conversationState', 'stepcodeAccess', 'effectiveDefaults', 'configDefaults']) {
     if (res[key] !== undefined) state[key] = res[key];
   }
+  if (res.settings !== undefined) updateAccessBanner();
   const provider = currentQuotaProvider();
   if (previousProvider && provider && previousProvider !== provider) {
     state.quota = { available: false, pending: true, provider };
@@ -635,7 +664,8 @@ function updateAccessBanner() {
   if (!el) return;
   const cid = getCurrentConvId();
   const isOn = Boolean(cid && currentAccess(cid));
-  const sig = `${isOn ? '1' : '0'}|${cid}`;
+  const capsuleVisible = isCapsuleVisible();
+  const sig = `${isOn ? '1' : '0'}|${cid}|${capsuleVisible ? '1' : '0'}`;
   if (sig === lastAccessSig && el.firstChild) return;
   lastAccessSig = sig;
   el.className = `access-banner ${isOn ? 'is-on' : 'is-off'}`;
@@ -652,11 +682,28 @@ function updateAccessBanner() {
           : '当前对话的 StepCode 调用已关闭。'}
       </div>
     </div>
-    <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" ${cid ? '' : 'disabled'}>
-      <span class="switch-track"><span class="switch-knob"></span></span>
-      <span>${isOn ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}</span>
-    </button>
+    <div class="row">
+      <button type="button" class="btn ${capsuleVisible ? '' : 'btn-primary'}" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏主窗口悬浮胶囊（仅保留右侧面板）' : '在主窗口重新显示 StepCode 悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
+      <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" ${cid ? '' : 'disabled'}>
+        <span class="switch-track"><span class="switch-knob"></span></span>
+        <span>${isOn ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}</span>
+      </button>
+    </div>
   `;
+  document.getElementById('btn-toggle-capsule')?.addEventListener('click', async () => {
+    const capsuleVisible = isCapsuleVisible();
+    try {
+      const res = await api('/api/capsule-visibility', { method: 'POST', body: { visible: !capsuleVisible } });
+      if (res.settings) state.settings = res.settings;
+      updateAccessBanner();
+      renderActiveTab(true);
+      showToast(capsuleVisible
+        ? '已隐藏主窗口悬浮胶囊（可随时点击“显示胶囊”恢复）'
+        : '已恢复显示主窗口悬浮胶囊');
+    } catch (err) {
+      showToast(`胶囊显隐切换失败: ${err.message}`);
+    }
+  });
   document.getElementById('btn-toggle-stepcode')?.addEventListener('click', async () => {
     const target = getCurrentConvId();
     if (!target) return;
@@ -1238,6 +1285,10 @@ function renderJobInspectorHtml(job, emptyMessage) {
         <summary>${job.status === 'running' ? '实时回复' : '完整回复'} (${replyText.length} 字)</summary>
         <div class="pre-box" data-scroll-key="reply-pre:${esc(job.jobId)}">${esc(replyText ? streamForDisplay(replyText) : job.status === 'running' ? '等待 StepCode 响应…' : '暂无回复')}</div>
       </details>
+      <div class="inspector-foot row" style="justify-content:flex-end;">
+        <button type="button" class="btn" id="btn-copy-reply-bottom" ${replyText ? '' : 'disabled'}>复制回复</button>
+        <button type="button" class="btn" id="btn-inspector-top" title="一键回到顶部控制栏与任务概览">↑ 到顶部</button>
+      </div>
     </section>
   `;
 }
@@ -1327,13 +1378,14 @@ function bindControlBarEvents() {
 }
 
 function bindInspectorEvents(job) {
+  document.getElementById('btn-inspector-top')?.addEventListener?.('click', scrollToTop);
   document.getElementById('btn-inspector-bottom')?.addEventListener?.('click', scrollToBottom);
   document.getElementById('btn-copy-prompt')?.addEventListener('click', () => {
     void copyText(job?.prompt);
   });
-  document.getElementById('btn-copy-reply')?.addEventListener('click', () => {
-    void copyText(job?.responseText || job?.liveText || '');
-  });
+  const copyReply = () => void copyText(job?.responseText || job?.liveText || '');
+  document.getElementById('btn-copy-reply')?.addEventListener('click', copyReply);
+  document.getElementById('btn-copy-reply-bottom')?.addEventListener('click', copyReply);
   job?.steps?.forEach((step, index) => {
     document.getElementById(`step-copy-${index}`)?.addEventListener('click', () => void copyText(stepDetail(step)));
   });
@@ -1813,6 +1865,7 @@ function renderActiveTab(force = false) {
 
   if (activeTab === 'settings') {
     const s = state.settings || {};
+    const dockValue = !isCapsuleVisible(s) ? 'sidebar' : (s.capsuleDockMode === 'composer' ? 'composer' : 'dual');
     const diag = state.diagnostics || {};
     const threads = (state.threads || []).filter((thread) => thread.conversationId === cid && thread.threadId)
       .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
@@ -1862,9 +1915,9 @@ function renderActiveTab(force = false) {
             <div>
               <div class="muted">悬浮胶囊停靠位置</div>
               <select id="set-dock">
-                <option value="dual" ${s.capsuleDockMode === 'dual' ? 'selected' : ''}>双栖：主窗口顶栏胶囊 + 右侧辅助栏</option>
-                <option value="composer" ${s.capsuleDockMode === 'composer' ? 'selected' : ''}>输入栏：聊天输入框底部 + 右侧辅助栏</option>
-                <option value="sidebar" ${s.capsuleDockMode === 'sidebar' ? 'selected' : ''}>仅右侧辅助栏（隐藏悬浮胶囊）</option>
+                <option value="dual" ${dockValue === 'dual' ? 'selected' : ''}>双栖：主窗口顶栏胶囊 + 右侧辅助栏</option>
+                <option value="composer" ${dockValue === 'composer' ? 'selected' : ''}>输入栏：聊天输入框底部 + 右侧辅助栏</option>
+                <option value="sidebar" ${dockValue === 'sidebar' ? 'selected' : ''}>仅右侧辅助栏（隐藏悬浮胶囊）</option>
               </select>
             </div>
             <div>
@@ -1945,11 +1998,13 @@ function renderActiveTab(force = false) {
       document.getElementById('set-dock')?.addEventListener('change', async (e) => {
         const capsuleDockMode = e.target.value;
         try {
-          await api('/api/settings', { method: 'POST', body: { settings: { capsuleDockMode, enableWindowOverlay: capsuleDockMode !== 'sidebar' } } });
+          const result = await api('/api/settings', { method: 'POST', body: { settings: { capsuleDockMode, enableWindowOverlay: capsuleDockMode !== 'sidebar' } } });
+          if (result.settings) state.settings = result.settings;
+          updateAccessBanner();
           showToast('已更新悬浮胶囊停靠位置');
           await pollState(true);
         } catch (err) {
-          e.target.value = state.settings?.capsuleDockMode || 'dual';
+          e.target.value = !isCapsuleVisible() ? 'sidebar' : (state.settings?.capsuleDockMode === 'composer' ? 'composer' : 'dual');
           showToast(`保存停靠位置失败：${err.message}`);
         }
       });

@@ -180,6 +180,10 @@ code {
 .card-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
+.inspector-foot {
+  margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--cb-border-soft);
+}
+.inspector-foot .btn { padding: 4px 10px; }
 .card-title { font-size: 13.5px; font-weight: 800; color: var(--cb-text); }
 .muted { color: var(--cb-muted); font-size: 12.5px; font-weight: 500; }
 
@@ -430,20 +434,23 @@ textarea { min-height: 92px; resize: vertical; }
 .conv-group-body { padding: 7px; border-top: 1px solid var(--cb-border-soft); }
 button.list-item { min-width: 0; text-align: start; color: var(--cb-text); font: inherit; }
 
-.scroll-bottom-fab {
+.scroll-fab-stack {
   position: fixed; right: 16px; bottom: 16px; z-index: 950;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+}
+.scroll-top-fab, .scroll-bottom-fab {
   border: 1px solid var(--cb-accent-hover); border-radius: 999px; padding: 7px 14px;
   background: var(--cb-accent); color: var(--cb-accent-fg);
   background-color: color-mix(in srgb, var(--cb-accent) 90%, black);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); cursor: pointer;
   font-family: inherit; font-size: 12.5px; font-weight: 700; line-height: 1.4; white-space: nowrap;
 }
-.scroll-bottom-fab:hover { background: var(--cb-accent-hover); }
-.scroll-bottom-fab:focus-visible { outline: 2px solid var(--cb-text); outline-offset: 2px; }
-.scroll-bottom-fab[hidden] { display: none !important; }
+.scroll-top-fab:hover, .scroll-bottom-fab:hover { background: var(--cb-accent-hover); }
+.scroll-top-fab:focus-visible, .scroll-bottom-fab:focus-visible { outline: 2px solid var(--cb-text); outline-offset: 2px; }
+.scroll-top-fab[hidden], .scroll-bottom-fab[hidden] { display: none !important; }
 
 .toast {
-  position: fixed; right: 16px; bottom: 58px; padding: 9px 15px; border-radius: 10px;
+  position: fixed; right: 16px; bottom: 108px; padding: 9px 15px; border-radius: 10px;
   background: var(--cb-surface); border: 1.5px solid var(--cb-accent); color: var(--cb-text);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); z-index: 999; font-size: 12.5px; font-weight: 600;
 }

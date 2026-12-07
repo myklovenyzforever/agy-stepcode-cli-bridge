@@ -100,8 +100,12 @@ let sawClientRegistration = readdirSync(paths.clientsDir).some((name) =>
   name.endsWith('.json') && isProcessAlive(readJsonSafeSync(join(paths.clientsDir, name))?.pid));
 const bootTime = Date.now();
 
+let cdpInjector = null;
 const httpBridge = new HttpBridgeServer({
   hub,
+  onSettingsChanged: () => {
+    void cdpInjector?.syncNow().catch(() => {});
+  },
   onClientHeartbeat: (info) => {
     if (info?.pid) {
       sawClientRegistration = true;
@@ -109,7 +113,7 @@ const httpBridge = new HttpBridgeServer({
   },
 });
 
-const cdpInjector = new CdpCapsuleInjector({ hub, httpBridge });
+cdpInjector = new CdpCapsuleInjector({ hub, httpBridge });
 
 let shuttingDown = false;
 async function shutdown(code = 0) {

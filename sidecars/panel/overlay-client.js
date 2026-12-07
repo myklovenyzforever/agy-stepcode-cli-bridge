@@ -75,6 +75,7 @@
   let openingSidebar = false;
   let failedSidebarOpenFor;
   let refreshingQuota = false;
+  let hidingCapsule = false;
   let quotaRefreshFailure = null;
   let lastGoodQuota = null;
   let currentTheme = 'dark';
@@ -399,6 +400,13 @@
     .pill-refresh:hover { color: var(--cb-text); background: var(--cb-bg-pill-hover); }
     .pill-refresh:disabled { cursor: progress; }
     .pill-refresh.is-spinning svg { animation: cap-spin 0.75s linear infinite; }
+    .pill-hide {
+      height: 100%; padding: 0 7px; border: none;
+      border-left: 1px solid color-mix(in srgb, var(--cb-border) 55%, transparent);
+      background: transparent; color: var(--cb-muted); display: inline-flex;
+      align-items: center; justify-content: center; cursor: pointer; -webkit-app-region: no-drag;
+    }
+    .pill-hide:hover { color: var(--cb-text); background: var(--cb-bg-pill-hover); }
     @keyframes cap-spin { to { transform: rotate(360deg); } }
     button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
     .brand-icon { width: 14px; height: 14px; flex: none; }
@@ -476,7 +484,7 @@
   }
 
   function ensureMounted() {
-    if (disposed) return;
+    if (disposed || hidingCapsule) return;
     const mode = state?.settings?.capsuleDockMode || 'dual';
     if (mode === 'composer') {
       const comp = findComposerToolbar();
@@ -579,6 +587,22 @@
     } finally {
       refreshingQuota = false;
       if (!disposed) renderCapsule();
+    }
+  }
+
+  async function hideCapsule() {
+    if (hidingCapsule || disposed) return;
+    hidingCapsule = true;
+    capsuleHost.style.display = 'none';
+    try {
+      await callViaCdp('/api/capsule-visibility', 'POST', { visible: false });
+      dispose();
+    } catch {
+      hidingCapsule = false;
+      if (!disposed) {
+        ensureMounted();
+        renderCapsule();
+      }
     }
   }
 
@@ -687,6 +711,11 @@
               <path d="M13.5 2.5v2.6h-2.6"/>
             </svg>
           </button>
+          <button type="button" class="pill-hide" id="cap-hide" title="隐藏悬浮胶囊（可在右侧 StepCode Bridge 面板随时重新显示）" aria-label="隐藏悬浮胶囊">
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8"/>
+            </svg>
+          </button>
         </div>
       </div>
     `;
@@ -702,6 +731,10 @@
     capsuleShadow.getElementById('cap-refresh')?.addEventListener('click', (e) => {
       e.stopPropagation();
       void refreshStepCodeQuota();
+    });
+    capsuleShadow.getElementById('cap-hide')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void hideCapsule();
     });
   }
 
@@ -730,7 +763,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.4.0',
+    version: cfg.version || '1.5.0',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {
