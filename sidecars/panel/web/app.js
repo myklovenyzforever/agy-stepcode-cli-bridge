@@ -633,8 +633,16 @@ function currentAccess(cid) {
   return state.conversationStates?.[cid]?.enabled ?? state.settings?.defaultStepCodeEnabled;
 }
 
-function isCapsuleVisible(s = state.settings) {
+function isGlobalOverlayEnabled(s = state.settings) {
   return Boolean(s?.enableWindowOverlay !== false && s?.capsuleDockMode !== 'sidebar');
+}
+
+function isCapsuleVisible(cid = getCurrentConvId()) {
+  if (!isGlobalOverlayEnabled()) return false;
+  if (!cid) return true;
+  const conv = state.conversationId === cid ? state.conversationState : null;
+  const summary = state.conversationStates?.[cid];
+  return !Boolean(conv?.capsuleHidden ?? summary?.capsuleHidden);
 }
 
 function applyConfigResponse(res, cid) {
@@ -683,7 +691,7 @@ function updateAccessBanner() {
       </div>
     </div>
     <div class="row">
-      <button type="button" class="btn ${capsuleVisible ? '' : 'btn-primary'}" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏主窗口悬浮胶囊（仅保留右侧面板）' : '在主窗口重新显示 StepCode 悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
+      <button type="button" class="btn ${capsuleVisible ? '' : 'btn-primary'}" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏当前对话的悬浮胶囊（其他对话不受影响）' : '恢复显示当前对话的悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
       <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" ${cid ? '' : 'disabled'}>
         <span class="switch-track"><span class="switch-knob"></span></span>
         <span>${isOn ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}</span>
@@ -691,15 +699,22 @@ function updateAccessBanner() {
     </div>
   `;
   document.getElementById('btn-toggle-capsule')?.addEventListener('click', async () => {
-    const capsuleVisible = isCapsuleVisible();
+    const target = getCurrentConvId();
+    const capsuleVisible = isCapsuleVisible(target);
     try {
-      const res = await api('/api/capsule-visibility', { method: 'POST', body: { visible: !capsuleVisible } });
-      if (res.settings) state.settings = res.settings;
+      const res = await api('/api/capsule-visibility', { method: 'POST', body: { conversationId: target || undefined, visible: !capsuleVisible } });
+      if (target) {
+        if (!applyConfigResponse(res, target)) return;
+      } else {
+        for (const key of ['settings', 'conversationState', 'conversationStates']) {
+          if (res[key] !== undefined) state[key] = res[key];
+        }
+      }
       updateAccessBanner();
       renderActiveTab(true);
       showToast(capsuleVisible
-        ? '已隐藏主窗口悬浮胶囊（可随时点击“显示胶囊”恢复）'
-        : '已恢复显示主窗口悬浮胶囊');
+        ? '已隐藏当前对话的悬浮胶囊（其他对话不受影响，可随时点“显示胶囊”恢复）'
+        : '已恢复显示当前对话的悬浮胶囊');
     } catch (err) {
       showToast(`胶囊显隐切换失败: ${err.message}`);
     }
@@ -1865,7 +1880,7 @@ function renderActiveTab(force = false) {
 
   if (activeTab === 'settings') {
     const s = state.settings || {};
-    const dockValue = !isCapsuleVisible(s) ? 'sidebar' : (s.capsuleDockMode === 'composer' ? 'composer' : 'dual');
+    const dockValue = !isGlobalOverlayEnabled(s) ? 'sidebar' : (s.capsuleDockMode === 'composer' ? 'composer' : 'dual');
     const diag = state.diagnostics || {};
     const threads = (state.threads || []).filter((thread) => thread.conversationId === cid && thread.threadId)
       .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
@@ -1917,7 +1932,7 @@ function renderActiveTab(force = false) {
               <select id="set-dock">
                 <option value="dual" ${dockValue === 'dual' ? 'selected' : ''}>双栖：主窗口顶栏胶囊 + 右侧辅助栏</option>
                 <option value="composer" ${dockValue === 'composer' ? 'selected' : ''}>输入栏：聊天输入框底部 + 右侧辅助栏</option>
-                <option value="sidebar" ${dockValue === 'sidebar' ? 'selected' : ''}>仅右侧辅助栏（隐藏悬浮胶囊）</option>
+                <option value="sidebar" ${dockValue === 'sidebar' ? 'selected' : ''}>仅右侧辅助栏（所有对话全局隐藏胶囊）</option>
               </select>
             </div>
             <div>
@@ -2004,7 +2019,7 @@ function renderActiveTab(force = false) {
           showToast('已更新悬浮胶囊停靠位置');
           await pollState(true);
         } catch (err) {
-          e.target.value = !isCapsuleVisible() ? 'sidebar' : (state.settings?.capsuleDockMode === 'composer' ? 'composer' : 'dual');
+          e.target.value = !isGlobalOverlayEnabled() ? 'sidebar' : (state.settings?.capsuleDockMode === 'composer' ? 'composer' : 'dual');
           showToast(`保存停靠位置失败：${err.message}`);
         }
       });

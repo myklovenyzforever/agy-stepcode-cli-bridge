@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.5.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.5.1'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -1443,44 +1443,72 @@ test('历史对话分组与调用行展示智选和指定且不暴露内部常�
   assert.doesNotMatch(visible, /__agent_auto__/);
 });
 
-test('胶囊经 CDP 一键隐藏并记忆 composer，右侧面板可立即恢复', async (t) => {
+test('胶囊按对话独立隐藏，路由切换零延迟显隐且面板恢复保留 composer', async (t) => {
   const { hub } = createAutoSelectionHub(t);
+  const cid = 'capsule-current', otherCid = 'capsule-other';
   hub.store.updateSettings({ capsuleDockMode: 'composer', enableWindowOverlay: true });
+  const hiddenState = hub.store.updateConversationState(cid, { capsuleHidden: true });
+  assert.equal(hiddenState.capsuleHidden, true);
+  assert.equal(hub.getCapsuleSnapshot({ conversationId: cid }).conversationStates[cid].capsuleHidden, true);
+  assert.equal(hub.conversationResponse(cid).conversationStates[cid].hasCustomConfig, true);
+  assert.equal(hub.store.updateConversationState(cid, { capsuleHidden: null }).capsuleHidden, null);
+  assert.equal(hub.conversationResponse(cid).conversationStates[cid].hasCustomConfig, false);
+
   let settingsChanged = 0;
-  const httpBridge = new HttpBridgeServer({ hub, onSettingsChanged: () => { settingsChanged++; } });
+  let overlay;
+  const httpBridge = new HttpBridgeServer({ hub, onSettingsChanged: () => {
+    settingsChanged++;
+    if (overlay) overlay.updateState({ ...overlay.getState(), settings: hub.store.getSettings(),
+      conversationStates: hub.getCapsuleSnapshot({ conversationId: cid }).conversationStates });
+  } });
   await assert.rejects(
     httpBridge.dispatchApi('POST', '/api/capsule-visibility', {}, { visible: 'false' }),
     (err) => err.statusCode === 400,
   );
 
   const { context, byId, load } = createCapsuleWindow();
-  context.location.pathname = '/c/capsule-visibility';
-  const overlay = load();
-  overlay.updateState({ ...overlay.getState(), settings: { ...overlay.getState().settings, capsuleDockMode: 'composer', enableWindowOverlay: true } });
+  context.location.pathname = `/c/${cid}`;
+  overlay = load();
+  overlay.updateState({ ...overlay.getState(), settings: { ...overlay.getState().settings, capsuleDockMode: 'composer', enableWindowOverlay: true },
+    conversationStates: { [cid]: { conversationId: cid, capsuleHidden: false }, [otherCid]: { conversationId: otherCid, capsuleHidden: false } } });
   const injector = new CdpCapsuleInjector({ hub, httpBridge });
+  const disposeTargets = t.mock.method(injector, '_disposeTargets');
   connectCapsuleWindow(injector, context);
   t.after(() => injector.dispose());
   const host = byId('agy-stepcode-bridge-capsule');
+  const dockParent = host.parentElement;
   const hide = host.shadowRoot.getElementById('cap-hide');
-  assert.match(hide.getAttribute('title'), /右侧 StepCode Bridge 面板/);
+  assert.match(hide.getAttribute('title'), /隐藏当前对话的悬浮胶囊.*其他对话不受影响/);
   hide.click();
   hide.click();
-  assert.equal(host.style.display, 'none');
+  assert.equal(byId('agy-stepcode-bridge-capsule'), null);
+  assert.equal(context.window.__AGYStepCodeBridgeOverlay, overlay);
   const queue = context.window.__AGYStepCodeBridgeConfig.rpcQueue;
   assert.equal(queue.length, 1);
-  assert.equal(queue[0].method, 'POST');
-  assert.equal(queue[0].path, '/api/capsule-visibility');
-  assert.equal(queue[0].body.visible, false);
+  assert.deepEqual(JSON.parse(JSON.stringify({ method: queue[0].method, path: queue[0].path, body: queue[0].body })),
+    { method: 'POST', path: '/api/capsule-visibility', body: { conversationId: cid, visible: false } });
+  overlay.updateState({ ...overlay.getState(), conversationStates: { [cid]: { conversationId: cid, capsuleHidden: false } } });
+  assert.equal(byId('agy-stepcode-bridge-capsule'), null, '飞行中的旧快照不得让胶囊重新闪烁');
   await injector._drainRpcQueues();
-  await until(() => byId('agy-stepcode-bridge-capsule') === null);
-  assert.equal(hub.store.getSettings().enableWindowOverlay, false);
+  assert.equal(hub.store.getConversationState(cid).capsuleHidden, true);
+  assert.equal(hub.store.getSettings().enableWindowOverlay, true);
   assert.equal(hub.store.getSettings().capsuleDockMode, 'composer');
   assert.equal(settingsChanged, 1);
+  assert.equal(disposeTargets.mock.calls.length, 0);
 
-  const cid = 'capsule-panel';
+  context.location.pathname = `/c/${otherCid}`;
+  context.window.dispatchEvent(new Event('popstate'));
+  assert.ok(byId('agy-stepcode-bridge-capsule'), '切换到未隐藏的 B 对话必须立即重新挂载');
+  assert.equal(byId('agy-stepcode-bridge-capsule').parentElement, dockParent);
+  context.location.pathname = `/c/${cid}`;
+  context.window.dispatchEvent(new Event('popstate'));
+  assert.equal(byId('agy-stepcode-bridge-capsule'), null, '切回隐藏的 A 对话必须立即隐藏');
+  assert.equal(context.window.__AGYStepCodeBridgeOverlay, overlay);
+
   const posts = [];
   const panelState = {
     settings: hub.store.getSettings(), models: [], diagnostics: {}, effectiveDefaults: {}, conversationId: cid,
+    conversationState: hub.store.getConversationState(cid), conversationStates: hub.conversationResponse(cid).conversationStates,
     conversationActiveJobs: [], conversationHistory: [], threads: [],
   };
   const { getElementById } = createSidecarWindow(cid, async (path, { method, body }) => {
@@ -1488,44 +1516,55 @@ test('胶囊经 CDP 一键隐藏并记忆 composer，右侧面板可立即恢复
       const payload = JSON.parse(body);
       posts.push({ method, body: payload });
       const result = await httpBridge.dispatchApi(method, path, {}, payload);
-      panelState.settings = result.settings;
+      Object.assign(panelState, { settings: result.settings, conversationState: result.conversationState,
+        conversationStates: result.conversationStates });
       return Response.json(result);
     }
     return Response.json(panelState);
   }, { tab: 'settings' });
   await until(() => getElementById('set-dock'));
-  assert.match(getElementById('tab-content').innerHTML, /<option value="sidebar" selected>/);
   assert.equal(getElementById('btn-toggle-capsule').textContent, '显示胶囊');
+  assert.match(getElementById('tab-content').innerHTML, /<option value="composer" selected>/);
+
+  hub.store.updateSettings({ enableWindowOverlay: false });
+  panelState.settings = hub.store.getSettings();
+  overlay.updateState({ ...overlay.getState(), settings: panelState.settings });
+  assert.equal(byId('agy-stepcode-bridge-capsule'), null);
   getElementById('btn-toggle-capsule').click();
   await until(() => getElementById('btn-toggle-capsule')?.textContent === '隐藏胶囊');
-  assert.deepEqual(posts, [{ method: 'POST', body: { visible: true } }]);
+  assert.deepEqual(posts, [{ method: 'POST', body: { conversationId: cid, visible: true } }]);
   assert.equal(hub.store.getSettings().enableWindowOverlay, true);
   assert.equal(hub.store.getSettings().capsuleDockMode, 'composer');
   assert.match(getElementById('tab-content').innerHTML, /<option value="composer" selected>/);
-  assert.match(getElementById('toast-box').textContent, /已恢复显示主窗口悬浮胶囊/);
+  assert.match(getElementById('toast-box').textContent, /已恢复显示当前对话的悬浮胶囊/);
   assert.equal(settingsChanged, 2);
+  await until(() => byId('agy-stepcode-bridge-capsule') !== null);
+  assert.equal(byId('agy-stepcode-bridge-capsule').parentElement, dockParent);
 
   hub.store.updateSettings({ capsuleDockMode: 'sidebar', enableWindowOverlay: false });
   const restored = await httpBridge.dispatchApi('POST', '/api/capsule-visibility', {}, { visible: true });
+  assert.equal(restored.scope, 'global');
   assert.equal(restored.visible, true);
   assert.equal(restored.settings.capsuleDockMode, 'dual');
   await httpBridge.dispatchApi('POST', '/api/settings', {}, { settings: { uiTheme: 'dark' } });
   assert.equal(settingsChanged, 4);
 });
 
-test('胶囊隐藏请求失败时立即恢复 DOM，且重复点击只提交一次', async () => {
+test('胶囊隐藏请求失败时立即恢复当前对话 DOM，且重复点击只提交一次', async () => {
   const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/c/current';
   const overlay = load();
   const host = byId('agy-stepcode-bridge-capsule');
   const hide = host.shadowRoot.getElementById('cap-hide');
   hide.click();
   hide.click();
-  assert.equal(host.style.display, 'none');
+  assert.equal(byId('agy-stepcode-bridge-capsule'), null);
   const queue = context.window.__AGYStepCodeBridgeConfig.rpcQueue;
   assert.equal(queue.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(queue[0].body)), { conversationId: 'current', visible: false });
   overlay.deliverRpcResponses([{ id: queue[0].id, ok: false, status: 500, error: 'temporary failure' }]);
-  await until(() => host.style.display !== 'none');
-  assert.equal(byId('agy-stepcode-bridge-capsule'), host);
+  await until(() => byId('agy-stepcode-bridge-capsule') === host);
+  assert.equal(overlay.getState().conversationStates.current.capsuleHidden, false);
   assert.ok(host.shadowRoot.getElementById('cap-hide'));
 });
 

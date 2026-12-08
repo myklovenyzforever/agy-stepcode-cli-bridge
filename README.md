@@ -24,7 +24,7 @@
   - 通过本机 CDP 自动在 Antigravity 顶部菜单栏右侧共享槽位（`#agy-bridge-topbar-slot`）或输入栏挂载紧凑胶囊（**不修改宿主 `app.asar`**，可与 `AGY-Codex-Bridge` 并排停靠且不遮挡用量监控）；
   - 胶囊左侧一键切换当前对话的 StepCode 授权开关（`● 开 / ○ 关`，新对话默认关闭），任务运行时实时跳秒显示耗时，**切换对话窗口会立即同步切换为对应对话的实时运行时间**；点击 `StepCode` 直接打开右侧面板，点击刷新按钮可即时重查最新额度，点击最右侧 `×` 可一键隐藏悬浮胶囊；
   - 右侧面板顶栏精简为 **`实时监控`**、**`调用记录`**、**`模型设置`**、**`刷新`** 四个按钮，左上角阶跃星辰无背景圆形徽标右侧内置 **⚡ 小闪电连接检测按钮**（0 Token 检测本地 CLI 与上游 API 连通性、延迟并同步刷新额度），外观主题集中在 `模型设置` 内统一管理；
-  - 面板顶部常驻 **隐藏胶囊 / 显示胶囊** 按钮，隐藏仅关闭主窗口覆盖层并保留右侧面板，恢复时自动回到原来的 `dual` 或 `composer` 停靠位置。
+  - 胶囊显隐按对话窗口独立记忆：在 A 对话隐藏仅对 A 生效，切换到 B 对话时按 B 的状态零延迟自动显示或隐藏；面板顶部常驻 **隐藏胶囊 / 显示胶囊** 按钮，可随时恢复当前对话，并保留原来的 `dual` 或 `composer` 停靠位置。
 
 - **长任务双向阅读导航**
   - 任务详情底部新增 **复制回复 / ↑ 到顶部** 操作栏，与顶部 **↓ 到底部** 对称；
@@ -96,7 +96,7 @@ node scripts/install.mjs install
 
 ### 方式三：下载 Release 压缩包直接解压（免 Git）
 
-前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.5.0.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
+前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.5.1.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
 
 ### 可选环境变量
 
@@ -113,7 +113,7 @@ node scripts/install.mjs install
 
 ## 顶栏胶囊与右侧面板使用说明
 
-- **顶栏悬浮胶囊**：窗口右上角胶囊的 **● 开 / ○ 关** 控制当前 Antigravity 对话是否允许调用 StepCode。任务执行中会在胶囊内实时跳秒显示当前对话的运行耗时，切换不同对话时耗时与状态立即同步切换；点击 `↻` 可强制跳过缓存刷新最新额度，点击 `×` 可隐藏胶囊，并在右侧面板顶部随时恢复。
+- **顶栏悬浮胶囊**：窗口右上角胶囊的 **● 开 / ○ 关** 控制当前 Antigravity 对话是否允许调用 StepCode。任务执行中会在胶囊内实时跳秒显示当前对话的运行耗时，切换不同对话时耗时与状态立即同步切换；点击 `↻` 可强制跳过缓存刷新最新额度，点击 `×` 可隐藏当前对话的胶囊，并在右侧面板顶部随时恢复；隐藏状态按对话独立记忆，切换其他对话不受影响。
 - **右侧面板四大分区与快捷操作**：
   - **⚡ 测试连接**（Logo 右侧小闪电）：一键检查本机 StepCode CLI 与当前对话配置的 API 端点连通性（优先验证模型列表接口或费用接口，消耗 0 Token），实时反馈模型、档位与接口毫秒级延迟，并同步刷新额度。
   - **实时监控**：查看正在运行或最近任务的中文执行进度、工具输出、实时额度卡片（含 **↻ 刷新额度** 按钮），支持中途发送追加指令（`steer`）或中止任务；详情顶部可到底部，底部可复制回复或回到顶部，右下角悬浮栈提供全局双向跳转。

@@ -75,12 +75,14 @@
   let openingSidebar = false;
   let failedSidebarOpenFor;
   let refreshingQuota = false;
-  let hidingCapsule = false;
+  let hidingGlobalCapsule = false;
   let quotaRefreshFailure = null;
   let lastGoodQuota = null;
   let currentTheme = 'dark';
   const pendingAccess = new Map();
   const acknowledgedAccess = new Map();
+  const pendingVisibility = new Map();
+  const acknowledgedVisibility = new Map();
 
   function esc(str) {
     return String(str ?? '')
@@ -129,6 +131,22 @@
   function displayAccess(cid, enabled) {
     state.conversationStates = { ...state.conversationStates, [cid]: { ...getConvSummary(cid), conversationId: cid, enabled } };
     if (state.stepcodeAccess?.conversationId === cid) state.stepcodeAccess = { ...state.stepcodeAccess, enabled };
+  }
+
+  function displayCapsuleHidden(cid, capsuleHidden) {
+    state.conversationStates = { ...state.conversationStates, [cid]: { ...getConvSummary(cid), conversationId: cid, capsuleHidden: Boolean(capsuleHidden) } };
+  }
+
+  function isConversationCapsuleHidden(cid) {
+    if (!cid) return false;
+    if (pendingVisibility.has(cid)) return pendingVisibility.get(cid);
+    return Boolean(getConvSummary(cid)?.capsuleHidden);
+  }
+
+  function isCapsuleHiddenNow(cid = getCurrentConversationId()) {
+    return state?.settings?.enableWindowOverlay === false
+      || state?.settings?.capsuleDockMode === 'sidebar'
+      || isConversationCapsuleHidden(cid);
   }
 
   async function openRightSidebar() {
@@ -484,7 +502,11 @@
   }
 
   function ensureMounted() {
-    if (disposed || hidingCapsule) return;
+    if (disposed || hidingGlobalCapsule || isCapsuleHiddenNow()) {
+      capsuleHost.remove();
+      removeEmptyTopbarSlot();
+      return;
+    }
     const mode = state?.settings?.capsuleDockMode || 'dual';
     if (mode === 'composer') {
       const comp = findComposerToolbar();
@@ -591,14 +613,41 @@
   }
 
   async function hideCapsule() {
-    if (hidingCapsule || disposed) return;
-    hidingCapsule = true;
-    capsuleHost.style.display = 'none';
+    if (disposed) return;
+    const cid = getCurrentConversationId();
+    if (!cid) {
+      if (hidingGlobalCapsule) return;
+      hidingGlobalCapsule = true;
+      capsuleHost.style.display = 'none';
+      try {
+        await callViaCdp('/api/capsule-visibility', 'POST', { visible: false });
+        dispose();
+      } catch {
+        hidingGlobalCapsule = false;
+        if (!disposed) {
+          ensureMounted();
+          renderCapsule();
+        }
+      }
+      return;
+    }
+    if (pendingVisibility.has(cid)) return;
+    const prevHidden = isConversationCapsuleHidden(cid);
+    pendingVisibility.set(cid, true);
+    displayCapsuleHidden(cid, true);
+    renderCapsule();
     try {
-      await callViaCdp('/api/capsule-visibility', 'POST', { visible: false });
-      dispose();
+      const res = await callViaCdp('/api/capsule-visibility', 'POST', { conversationId: cid, visible: false });
+      if (res?.settings) state.settings = res.settings;
+      const summary = res?.conversationStates?.[cid];
+      const acknowledged = { ...getConvSummary(cid), ...summary, capsuleHidden: true,
+        updatedAt: summary?.updatedAt ?? Date.now() };
+      state.conversationStates = { ...state.conversationStates, [cid]: acknowledged };
+      acknowledgedVisibility.set(cid, acknowledged);
     } catch {
-      hidingCapsule = false;
+      displayCapsuleHidden(cid, prevHidden);
+    } finally {
+      pendingVisibility.delete(cid);
       if (!disposed) {
         ensureMounted();
         renderCapsule();
@@ -611,6 +660,13 @@
     currentTheme = (prefTheme === 'dark' || prefTheme === 'light') ? prefTheme : detectTheme();
     const themeCls = currentTheme === 'light' ? 'theme-light' : 'theme-dark';
     const cid = getCurrentConversationId();
+    if (isCapsuleHiddenNow(cid)) {
+      lastRenderSig = '';
+      capsuleHost.remove();
+      removeEmptyTopbarSlot();
+      return;
+    }
+    if (!capsuleHost.parentElement) ensureMounted();
     const isOn = isConversationEnabled(cid);
     const myJobs = cid ? (state.activeJobs || []).filter((j) => j.conversationId === cid) : [];
     const active = myJobs[0];
@@ -711,7 +767,7 @@
               <path d="M13.5 2.5v2.6h-2.6"/>
             </svg>
           </button>
-          <button type="button" class="pill-hide" id="cap-hide" title="隐藏悬浮胶囊（可在右侧 StepCode Bridge 面板随时重新显示）" aria-label="隐藏悬浮胶囊">
+          <button type="button" class="pill-hide" id="cap-hide" title="隐藏当前对话的悬浮胶囊（切换其他对话不受影响，可在右侧面板随时恢复）" aria-label="隐藏悬浮胶囊">
             <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8"/>
             </svg>
@@ -763,7 +819,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.5.0',
+    version: cfg.version || '1.5.1',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {
@@ -780,6 +836,11 @@
         }
       }
       for (const [cid, enabled] of pendingAccess) displayAccess(cid, enabled);
+      for (const [cid, summary] of acknowledgedVisibility) {
+        if (getConvSummary(cid)?.updatedAt >= summary.updatedAt) acknowledgedVisibility.delete(cid);
+        else state.conversationStates = { ...state.conversationStates, [cid]: summary };
+      }
+      for (const [cid, capsuleHidden] of pendingVisibility) displayCapsuleHidden(cid, capsuleHidden);
       ensureMounted();
       renderCapsule();
     },
