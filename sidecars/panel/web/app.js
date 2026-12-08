@@ -515,7 +515,10 @@ function resolveThemeMode() {
 
 function applyTheme() {
   const mode = resolveThemeMode();
+  const pref = state?.settings?.uiTheme === 'dark' || state?.settings?.uiTheme === 'light'
+    ? state.settings.uiTheme : 'auto';
   document.documentElement?.setAttribute?.('data-cb-theme', mode);
+  document.documentElement?.setAttribute?.('data-cb-theme-pref', pref);
   if (document.body?.style) {
     document.body.style.background = 'var(--cb-bg)';
     document.body.style.color = 'var(--cb-text)';
@@ -527,37 +530,54 @@ window.addEventListener?.('message', (event) => {
     setTimeout(applyTheme, 0);
   }
 });
+window.matchMedia?.('(prefers-color-scheme: light)')?.addEventListener?.('change', applyTheme);
+
+function closeMoreMenus(exceptEl = null) {
+  for (const menu of document.querySelectorAll?.('details.more-menu') || []) {
+    if (menu === exceptEl || !menu.open) continue;
+    menu.open = false;
+    const key = menu.getAttribute?.('data-detail-key');
+    if (key) openDetailKeys.delete(key);
+  }
+}
+rootEl.addEventListener?.('pointerdown', (e) => {
+  const insideMenu = e.target?.closest?.('details.more-menu');
+  closeMoreMenus(insideMenu || null);
+});
+window.addEventListener?.('keydown', (e) => {
+  if (e.key === 'Escape') closeMoreMenus();
+});
 
 function mountShell() {
   applyTheme();
   rootEl.innerHTML = `
     <header class="topbar">
       <div class="brand">
-        <img src="/logo.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;" />
+        <img src="/logo.svg" width="22" height="22" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;" />
         <button type="button" class="conn-bolt-btn" id="btn-test-conn" title="测试 StepCode CLI 与 API 连接" aria-label="测试连接" aria-busy="false">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
             <path d="M9.2 1.2L3.3 8.9h4.1l-.6 5.9 5.9-7.7H8.6l.6-5.9z"/>
           </svg>
         </button>
         <div class="brand-text">
-          <h1>AGY-StepCode-Bridge</h1>
+          <h1>StepCode Bridge</h1>
           <div class="sub" id="top-sub">正在连接本地 StepCode RPC...</div>
         </div>
       </div>
-      <div class="row">
-        <nav class="tabs" id="tab-nav">
-          <button type="button" class="tab-btn active" data-tab="monitor">实时监控</button>
-          <button type="button" class="tab-btn" data-tab="history">调用记录</button>
-          <button type="button" class="tab-btn" data-tab="settings">模型设置</button>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-ghost" id="btn-refresh-top">刷新</button>
+        <nav class="tabs" id="tab-nav" role="tablist" aria-label="面板视图">
+          <button type="button" role="tab" aria-selected="true" class="tab-btn active" data-tab="monitor">实时监控</button>
+          <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="history">调用记录</button>
+          <button type="button" role="tab" aria-selected="false" class="tab-btn" data-tab="settings">模型设置</button>
         </nav>
-        <button type="button" class="btn" id="btn-refresh-top">刷新</button>
       </div>
     </header>
     <section class="access-banner" id="access-banner"></section>
     <main id="tab-content"></main>
     <div class="scroll-fab-stack">
-      <button type="button" class="scroll-top-fab" id="btn-scroll-top" hidden aria-label="一键回到顶部" title="一键回到面板最顶部">↑ 一键到顶</button>
-      <button type="button" class="scroll-bottom-fab" id="btn-scroll-bottom" hidden aria-label="一键下滑到底" title="一键下滑到最底部查看最新进度与回复">↓ 一键到底</button>
+      <button type="button" class="scroll-top-fab" id="btn-scroll-top" hidden aria-label="一键回到顶部" title="一键回到面板最顶部">↑</button>
+      <button type="button" class="scroll-bottom-fab" id="btn-scroll-bottom" hidden aria-label="一键下滑到底" title="一键下滑到最底部查看最新进度与回复">↓</button>
     </div>
     <div class="toast" id="toast-box" role="status" hidden></div>
   `;
@@ -635,7 +655,13 @@ function switchTab(tab) {
   }
   activeTab = tab;
   for (const btn of document.querySelectorAll?.('.tab-btn') || []) {
-    btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+    const selected = btn.getAttribute('data-tab') === tab;
+    btn.classList.toggle('active', selected);
+    btn.setAttribute('aria-selected', String(selected));
+    if (selected) {
+      try { btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' }); }
+      catch { btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
+    }
   }
   lastDynamicSig = '';
   renderActiveTab(true);
@@ -693,24 +719,14 @@ function updateAccessBanner() {
   lastAccessSig = sig;
   el.className = `access-banner ${isOn ? 'is-on' : 'is-off'}`;
   el.innerHTML = `
-    <div>
-      <div class="access-title">
-        <span>当前对话调用 StepCode 开关</span>
-        <span class="badge ${isOn ? 'ok' : 'fail'}">${isOn ? '已开启 · 可调用' : '已关闭 · 已拦截'}</span>
-        ${cid ? `<code style="font-size:11px;">对话 #${esc(cid.slice(0, 8))}</code>` : '<span class="muted">等待对话标识</span>'}
-      </div>
-      <div class="access-desc">
-        ${isOn
-          ? '允许当前对话向 StepCode 提交任务。关闭开关会中止该对话正在执行的任务。'
-          : '当前对话的 StepCode 调用已关闭。'}
-      </div>
+    <div class="access-context">
+      <span class="access-dot" aria-hidden="true"></span>
+      <span>当前对话调用</span>
+      ${cid ? `<code>#${esc(cid.slice(0, 8))}</code>` : '<span class="muted">等待对话标识</span>'}
     </div>
-    <div class="row">
-      <button type="button" class="btn ${capsuleVisible ? '' : 'btn-primary'}" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏当前对话的悬浮胶囊（其他对话不受影响）' : '恢复显示当前对话的悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
-      <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" ${cid ? '' : 'disabled'}>
-        <span class="switch-track"><span class="switch-knob"></span></span>
-        <span>${isOn ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}</span>
-      </button>
+    <div class="access-actions">
+      <button type="button" class="btn btn-ghost" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏当前对话的悬浮胶囊（其他对话不受影响）' : '恢复显示当前对话的悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
+      <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" role="switch" aria-checked="${isOn}" ${cid ? '' : 'disabled'}>${isOn ? '已开启' : '已关闭'}</button>
     </div>
   `;
   document.getElementById('btn-toggle-capsule')?.addEventListener('click', async () => {
@@ -759,26 +775,27 @@ function updateTopSub() {
     return;
   }
   el.classList.remove('is-offline');
-  const eff = state.effectiveDefaults || {};
   const cid = getCurrentConvId();
   const activeJobs = cid && cid === state.conversationId ? state.conversationActiveJobs || [] : [];
   const activeCount = activeJobs.length;
   const liveTokPerSec = Math.max(0, ...activeJobs.map((job) => Number(jobSpeed(job).liveTokPerSec) || 0));
-  const connected = state.diagnostics?.connected ? 'RPC 已连接' : '待唤醒 (按需连接)';
-  const accessTxt = !cid ? '等待对话标识' : currentAccess(cid) ? '当前对话已开' : '当前对话已关';
+  const connected = state.diagnostics?.connected ? 'RPC 已连接' : '待唤醒';
   const runText = activeCount > 0
     ? `运行中 ${activeCount} 项${liveTokPerSec > 0 ? ` · ⚡ ${fmtTokPerSec(liveTokPerSec)} tok/s` : ''}`
     : '空闲';
-  const topModel = eff.agentAutoModel ? `智选 (${displayModel(eff.model)})` : displayModel(eff.model);
-  const topEffort = eff.agentAutoReasoningEffort ? `智选≤${eff.maxAutoReasoningEffort || 'max'}` : displayEffort(eff.reasoningEffort);
-  el.textContent = `${accessTxt} · ${connected} · ${topModel} / ${topEffort} · ${runText}`;
+  el.textContent = `${connected} · ${runText}`;
 }
 
 const sandboxChoices = [
-  ['read-only', '只读安全 (read-only)'],
-  ['workspace-write', '代码写入 (workspace-write)'],
-  ['danger-full-access', '完全放行 (danger-full-access)'],
+  ['read-only', '只读'],
+  ['workspace-write', '工作区读写'],
+  ['danger-full-access', '完全放行'],
 ];
+const sandboxTitles = {
+  'read-only': 'StepCode read-only：只读检查，不修改文件',
+  'workspace-write': 'StepCode full-access：允许写入当前工作区',
+  'danger-full-access': 'StepCode full-access：完全放行文件与命令权限',
+};
 
 function modelValue(m) {
   return m.fullId || (m.provider && m.id ? `${m.provider}/${m.id}` : m.id);
@@ -829,65 +846,55 @@ function renderControlBarHtml() {
   const maxAutoEffort = AUTO_MAX_EFFORTS.includes(conv.autoMaxReasoningEffort)
     ? conv.autoMaxReasoningEffort
     : eff.maxAutoReasoningEffort || settings.autoMaxReasoningEffort || 'max';
-  const sourceLabels = { agent_auto: 'Gemini 智能选型', user_forced: '用户显式指定', ui_lock: 'UI 锁定', merged: '默认合并' };
-  const sourceLabel = sourceLabels[eff.source] || '默认配置';
 
   return `
-    <section class="card">
-      <div class="card-head">
-        <div class="row"><span class="card-title">当前对话模型与思考档位</span>
-          <span class="badge">${cid ? `对话 #${esc(cid.slice(0, 8))} 独立配置` : '全局默认配置'}</span>
-        </div>
-        <div class="row">
-          <label class="row muted" style="cursor:pointer;">
-            <input type="checkbox" id="wb-chk-lock" ${locked ? 'checked' : ''} style="width:auto;" />
-            <span>UI 选择优先覆盖</span>
-          </label>
-          <button type="button" class="btn ${allAuto ? '' : 'btn-primary'}" id="wb-quick-auto" title="${allAuto ? '点击切回固定模型与档位' : '模型与档位都交给 Gemini 按任务选择'}">${allAuto ? '已开启智能选型' : '一键智能选型'}</button>
-          ${cid ? '<button type="button" class="btn" id="wb-set-default">设为新对话默认</button>' : ''}
-          <button type="button" class="btn" id="wb-sync-toml">同步到 config.toml</button>
+    <section class="card workbench">
+      <div class="card-head workbench-head">
+        <span class="card-title">当前对话工作台</span>
+        <div class="workbench-actions">
+          <button type="button" class="btn ${allAuto ? 'btn-ghost' : 'btn-primary'}" id="wb-quick-auto" title="${allAuto ? '点击切回固定模型与档位' : '模型与档位都交给 Gemini 按任务选择'}">${allAuto ? '已开启智能选型' : '一键智能选型'}</button>
+          <details class="more-menu" data-detail-key="wb-more-menu" ${isDetailOpen('wb-more-menu') ? 'open' : ''}>
+            <summary class="btn btn-ghost" aria-label="更多配置">更多 ▾</summary>
+            <div class="more-menu-panel">
+              <label class="more-menu-check"><input type="checkbox" id="wb-chk-lock" ${locked ? 'checked' : ''} />UI 选择优先覆盖</label>
+              ${cid ? '<button type="button" class="btn btn-ghost" id="wb-set-default">设为新对话默认</button>' : ''}
+              <button type="button" class="btn btn-ghost" id="wb-sync-toml">同步到 config.toml</button>
+            </div>
+          </details>
         </div>
       </div>
-      <div class="grid-2">
-        <div>
-          <div class="muted" style="margin-bottom:4px;">当前模型（下一次调度自动采用）</div>
+      <div class="workbench-grid">
+        <label class="field"><span class="muted">当前模型</span>
           <select id="wb-model-sel">
             <option value="">默认 (${esc(defaultModelLabel)})</option>
             <option value="${AGENT_AUTO_VALUE}" ${autoModel ? 'selected' : ''}>由 Gemini 智能选择（按任务匹配模型）</option>
             ${modelOptions(conv.model)}
           </select>
-        </div>
-        <div>
-          <div class="muted" style="margin-bottom:4px;">思考档位 (Thinking Level)</div>
+        </label>
+        <label class="field"><span class="muted">思考档位</span>
           <select id="wb-effort-sel">
             <option value="">默认 (${esc(defaultEffortLabel)})</option>
             <option value="${AGENT_AUTO_VALUE}" ${autoEffort ? 'selected' : ''}>由 Gemini 智能选择（按难度调档 · 甜点 high）</option>
             ${effortOptions(conv.model || defaultModel, conv.reasoningEffort)}
           </select>
-        </div>
+        </label>
       </div>
       ${autoEffort ? `
         <div class="auto-cap-row">
           <span class="muted">智能调档上限</span>
-          <div class="chips" id="wb-auto-max-chips">
-            ${AUTO_MAX_EFFORTS.map((level) => `<button type="button" class="chip ${maxAutoEffort === level ? 'active' : ''}" data-auto-max="${level}" title="Gemini 智能调档不超过 ${level}">${level}</button>`).join('')}
+          <div class="segmented" id="wb-auto-max-chips" role="group" aria-label="智能调档上限">
+            ${AUTO_MAX_EFFORTS.map((level) => `<button type="button" class="${maxAutoEffort === level ? 'active' : ''}" data-auto-max="${level}" aria-pressed="${maxAutoEffort === level}" title="Gemini 智能调档不超过 ${level}">${level}</button>`).join('')}
           </div>
         </div>` : ''}
-      <div class="effective-summary">
-        <span>当前生效：<strong>${esc(displayModel(eff.model, defaultModelLabel))}</strong> / <strong>${esc(displayEffort(eff.reasoningEffort, defaultEffortLabel))}</strong></span>
-        <span>${esc(sourceLabel)}${autoEffort ? ` · 调档上限 ≤${esc(maxAutoEffort)}` : ''}</span>
-      </div>
-      <div class="muted">代码模式的两个可写选项都使用 StepCode full-access 权限。</div>
-      <div class="row" style="justify-content:space-between;">
-        <div class="chips" id="wb-sandbox-chips">
-          ${sandboxChoices.map(([sb, lbl]) => `
-            <button type="button" class="chip ${sandbox === sb ? 'active' : ''}" data-sandbox="${sb}">${lbl}</button>
-          `).join('')}
-          ${cid && conv.sandbox ? '<button type="button" class="chip" data-sandbox="">跟随默认沙盒</button>' : ''}
+      <div class="workbench-foot">
+        <div class="segmented sandbox-segmented" id="wb-sandbox-chips" role="group" aria-label="StepCode 沙盒权限">
+          ${sandboxChoices.map(([sb, lbl]) => `<button type="button" class="${sandbox === sb ? 'active' : ''}" data-sandbox="${sb}" aria-pressed="${sandbox === sb}" title="${esc(sandboxTitles[sb])}">${lbl}</button>`).join('')}
+          ${cid && conv.sandbox ? '<button type="button" data-sandbox="" title="移除当前对话覆盖，跟随新对话默认沙盒">重置</button>' : ''}
         </div>
-        <div class="row">
+        <div class="workbench-effective">当前生效：<strong>${esc(displayModel(eff.model, defaultModelLabel))}</strong> / <strong>${esc(displayEffort(eff.reasoningEffort, defaultEffortLabel))}</strong></div>
+        <div class="quota-actions">
           <span class="muted">${renderQuotaInlineHtml()}</span>
-          <button type="button" class="btn" id="wb-refresh-quota" style="padding:2px 8px;font-size:11.5px;" title="立即刷新剩余额度">↻ 刷新额度</button>
+          <button type="button" class="btn btn-ghost inline-action" id="wb-refresh-quota" title="立即刷新剩余额度">↻ 刷新额度</button>
         </div>
       </div>
     </section>
@@ -979,7 +986,7 @@ function renderQuotaCardHtml() {
   ];
   return `<section class="card">
     <div class="card-head"><span class="card-title">费用与额度</span><button class="btn" type="button" id="refresh-quota">刷新额度</button></div>
-    ${q.available ? `<div class="quota-balance ${level}"><strong>${q.unlimited ? 'Unlimited' : q.primary?.remainingPercent == null ? '—' : rem + '%'}</strong>
+    ${q.available ? `<div class="quota-balance ${level}"><strong>${q.unlimited ? 'Unlimited' : q.primary?.remainingPercent == null ? '暂无' : rem + '%'}</strong>
       <span>${q.unlimited ? '已用 ' + esc(money(q.used, q.currency)) : esc(money(q.remaining, q.currency)) + ' / ' + esc(money(q.total, q.currency))}</span></div>
       ${q.primary?.remainingPercent != null ? `<div class="q-bar"><div class="q-fill${level ? ` ${level}` : ''}" style="width:${Math.min(100, Math.max(0, rem))}%"></div></div>` : ''}
       <div class="quota-stats">${stats.filter(([,v]) => v != null).map(([label,v,suffix]) => `<span>${label} <b>${Number(v).toLocaleString('zh-CN')}</b>${suffix}</span>`).join('')}</div>
@@ -1148,7 +1155,6 @@ function renderFileDiff(file, index, jobId) {
       <span class="badge ${untracked ? 'warn' : ''}">${esc(untracked ? '未跟踪' : file.status || 'M')}</span>
       <span class="tl-title-text" title="${esc(file.path)}">${esc(file.path)}</span>
       <span class="diff-counts"><span class="diff-added">+${esc(file.added ?? 0)}</span> / <span class="diff-removed">-${esc(file.removed ?? 0)}</span></span>
-      <span class="tl-chevron">›</span>
     </summary>
     <div class="tl-card-body">
       ${file.truncated ? '<span class="muted">补丁内容已截断</span>' : ''}
@@ -1203,7 +1209,7 @@ function renderJobInspectorHtml(job, emptyMessage) {
     const title = `<span class="tl-title-prose" title="${esc(label)}">${esc(label)}</span>${badExit ? `<span class="badge fail">退出码 ${esc(step.exitCode)}</span>` : ''}<span class="muted">${esc(time)}</span>`;
     if (!detail) return `<div class="tl-note">${title}</div>`;
     return `<details class="tl-card" data-detail-key="${esc(key)}" ${isDetailOpen(key) ? 'open' : ''}>
-      <summary><span class="tl-dot ${step.status === 'running' ? 'running' : step.status === 'failed' || badExit ? 'failed' : ''}"></span>${title}<span class="tl-chevron">›</span></summary>
+      <summary><span class="tl-dot ${step.status === 'running' ? 'running' : step.status === 'failed' || badExit ? 'failed' : ''}"></span>${title}</summary>
       <div class="tl-card-body">
         <div class="tl-copy-row"><button type="button" class="btn" id="step-copy-${index}">复制</button></div>
         <pre class="tl-code" data-scroll-key="${esc(key)}">${esc(streamForDisplay(detail))}</pre>
@@ -1230,7 +1236,6 @@ function renderJobInspectorHtml(job, emptyMessage) {
         </div>
         <div class="row">
           <button type="button" class="btn" id="btn-copy-prompt" ${job.prompt ? '' : 'disabled'}>复制 Prompt</button>
-          <button type="button" class="btn" id="btn-copy-reply" ${replyText ? '' : 'disabled'}>复制回复</button>
           <button type="button" class="btn" id="btn-inspector-bottom" title="一键下滑到最新执行步骤与最终回复">↓ 到底部</button>
           ${job.status === 'running' ? `<button type="button" class="btn btn-danger" id="btn-job-cancel" data-id="${esc(job.jobId)}" ${['cancelling', 'finalizing'].includes(job.phase) ? 'disabled' : ''}>${cancelLabel}</button>` : ''}
         </div>
@@ -1256,65 +1261,57 @@ function renderJobInspectorHtml(job, emptyMessage) {
         </div>
       ` : ''}
 
-      <details class="tl-acc" data-detail-key="${esc(promptKey)}" ${isDetailOpen(promptKey, false) ? 'open' : ''}>
-        <summary>
-          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-            📋 提示词原文 (${promptText.length} 字) · <span class="muted">${esc(promptPreview)}</span>
-          </span>
-          <span class="tl-chevron">›</span>
-        </summary>
-        <div class="tl-acc-body">
-          <pre class="pre-box" style="max-height:240px;margin:0;" data-scroll-key="prompt-pre:${esc(job.jobId)}">${esc(promptText)}</pre>
-        </div>
-      </details>
-
-      ${timelineBlocks.length > 0 ? `
-        <details class="tl-acc" data-detail-key="${esc(timelineKey)}" ${isDetailOpen(timelineKey, true) ? 'open' : ''}>
+      <div class="inspector-disclosures">
+        <details class="tl-acc" data-detail-key="${esc(promptKey)}" ${isDetailOpen(promptKey, false) ? 'open' : ''}>
           <summary>
-            <div class="row">
-              <span class="tl-dot ${job.status === 'running' ? 'running' : job.status === 'interrupted' ? 'interrupted' : job.status === 'failed' ? 'failed' : ''}"></span>
-              <span>${job.status === 'running' ? `正在执行 · ${esc(phaseZh)} ${fmtDur(job.durationMs)}` : `执行过程与命令摘要 · ${fmtDur(job.durationMs)}`}</span>
-              <span class="muted">${esc(summaryStats)}</span>
+            <span class="disclosure-title">提示词原文 (${promptText.length} 字) · <span class="muted">${esc(promptPreview)}</span></span>
+          </summary>
+          <div class="tl-acc-body">
+            <pre class="pre-box" style="max-height:240px;margin:0;" data-scroll-key="prompt-pre:${esc(job.jobId)}">${esc(promptText)}</pre>
+          </div>
+        </details>
+
+        ${timelineBlocks.length > 0 ? `
+          <details class="tl-acc" data-detail-key="${esc(timelineKey)}" ${isDetailOpen(timelineKey, true) ? 'open' : ''}>
+            <summary>
+              <span class="row">
+                <span class="tl-dot ${job.status === 'running' ? 'running' : job.status === 'interrupted' ? 'interrupted' : job.status === 'failed' ? 'failed' : ''}"></span>
+                <span>${job.status === 'running' ? `正在执行 · ${esc(phaseZh)} ${fmtDur(job.durationMs)}` : `执行过程与命令摘要 · ${fmtDur(job.durationMs)}`}</span>
+                <span class="muted">${esc(summaryStats)}</span>
+              </span>
+            </summary>
+            <div class="tl-acc-body">
+              <div class="tl-list">
+                ${timelineBlocks.join('')}
+              </div>
             </div>
-            <span class="tl-chevron">›</span>
-          </summary>
-          <div class="tl-acc-body">
-            <div class="tl-list">
-              ${timelineBlocks.join('')}
+          </details>
+        ` : ''}
+
+        ${job.reasoningBuffer ? `
+          <details class="tl-acc" data-detail-key="${esc(reasoningKey)}" ${isDetailOpen(reasoningKey, false) ? 'open' : ''}>
+            <summary>推理过程 (${job.reasoningBuffer.length} 字)${streamTruncation.test(job.reasoningBuffer) ? ' · 已截断' : ''}</summary>
+            <div class="tl-acc-body">
+              <pre class="pre-box" style="max-height:260px;margin:0;" data-scroll-key="reasoning-pre:${esc(job.jobId)}">${esc(streamForDisplay(job.reasoningBuffer))}</pre>
             </div>
-          </div>
-        </details>
-      ` : ''}
+          </details>
+        ` : ''}
 
-      ${job.reasoningBuffer ? `
-        <details class="tl-acc" data-detail-key="${esc(reasoningKey)}" ${isDetailOpen(reasoningKey, false) ? 'open' : ''}>
-          <summary>
-            <span>推理过程 (${job.reasoningBuffer.length} 字)${streamTruncation.test(job.reasoningBuffer) ? ' · 已截断' : ''}</span>
-            <span class="tl-chevron">›</span>
-          </summary>
-          <div class="tl-acc-body">
-            <pre class="pre-box" style="max-height:260px;margin:0;" data-scroll-key="reasoning-pre:${esc(job.jobId)}">${esc(streamForDisplay(job.reasoningBuffer))}</pre>
-          </div>
-        </details>
-      ` : ''}
+        ${diffCount || job.diffStat || job.diffText ? `
+          <details class="tl-acc" data-detail-key="${esc(diffKey)}" ${isDetailOpen(diffKey, true) ? 'open' : ''}>
+            <summary>Git 工作区差异 (${diffCount} 个文件)</summary>
+            <div class="tl-acc-body">
+              ${fileDiffs.length ? fileDiffs.map((file, index) => renderFileDiff(file, index, job.jobId)).join('')
+                : `<pre class="pre-box" style="max-height:180px;margin:0;" data-scroll-key="diff-pre:${esc(job.jobId)}">${esc((job.changedFiles || []).map((f) => `${f.status || 'M'} ${f.path}`).join('\n') + (job.diffStat ? `\n\n${job.diffStat}` : '') + (job.diffText ? `\n\n${job.diffText}` : ''))}</pre>`}
+            </div>
+          </details>
+        ` : ''}
 
-      ${diffCount || job.diffStat || job.diffText ? `
-        <details class="tl-acc" data-detail-key="${esc(diffKey)}" ${isDetailOpen(diffKey, true) ? 'open' : ''}>
-          <summary>
-            <span>Git 工作区差异 (${diffCount} 个文件)</span>
-            <span class="tl-chevron">›</span>
-          </summary>
-          <div class="tl-acc-body">
-            ${fileDiffs.length ? fileDiffs.map((file, index) => renderFileDiff(file, index, job.jobId)).join('')
-              : `<pre class="pre-box" style="max-height:180px;margin:0;" data-scroll-key="diff-pre:${esc(job.jobId)}">${esc((job.changedFiles || []).map((f) => `${f.status || 'M'} ${f.path}`).join('\n') + (job.diffStat ? `\n\n${job.diffStat}` : '') + (job.diffText ? `\n\n${job.diffText}` : ''))}</pre>`}
-          </div>
+        <details class="tl-acc reply-details" data-detail-key="reply:${esc(job.jobId)}" ${isDetailOpen("reply:" + job.jobId, true) ? "open" : ""}>
+          <summary>${job.status === 'running' ? '实时回复' : '完整回复'} (${replyText.length} 字)</summary>
+          <div class="pre-box" data-scroll-key="reply-pre:${esc(job.jobId)}">${esc(replyText ? streamForDisplay(replyText) : job.status === 'running' ? '等待 StepCode 响应…' : '暂无回复')}</div>
         </details>
-      ` : ''}
-
-      <details class="tl-acc" data-detail-key="reply:${esc(job.jobId)}" ${isDetailOpen("reply:" + job.jobId, true) ? "open" : ""}>
-        <summary>${job.status === 'running' ? '实时回复' : '完整回复'} (${replyText.length} 字)</summary>
-        <div class="pre-box" data-scroll-key="reply-pre:${esc(job.jobId)}">${esc(replyText ? streamForDisplay(replyText) : job.status === 'running' ? '等待 StepCode 响应…' : '暂无回复')}</div>
-      </details>
+      </div>
       <div class="inspector-foot row" style="justify-content:flex-end;">
         <button type="button" class="btn" id="btn-copy-reply-bottom" ${replyText ? '' : 'disabled'}>复制回复</button>
         <button type="button" class="btn" id="btn-inspector-top" title="一键回到顶部控制栏与任务概览">↑ 到顶部</button>
@@ -1372,6 +1369,7 @@ function bindControlBarEvents() {
     void savePatch({ uiLockOverride: Boolean(e.target.checked) });
   });
   document.getElementById('wb-set-default')?.addEventListener('click', () => {
+    closeMoreMenus();
     const cid = getCurrentConvId();
     if (!cid || state.conversationState?.conversationId !== cid) return;
     const conv = state.conversationState;
@@ -1383,6 +1381,7 @@ function bindControlBarEvents() {
     }, true);
   });
   document.getElementById('wb-sync-toml')?.addEventListener('click', async () => {
+    closeMoreMenus();
     const cid = getCurrentConvId();
     try {
       const res = await api('/api/sync-config', { method: 'POST', body: { conversationId: cid || undefined } });
@@ -1414,7 +1413,6 @@ function bindInspectorEvents(job) {
     void copyText(job?.prompt);
   });
   const copyReply = () => void copyText(job?.responseText || job?.liveText || '');
-  document.getElementById('btn-copy-reply')?.addEventListener('click', copyReply);
   document.getElementById('btn-copy-reply-bottom')?.addEventListener('click', copyReply);
   job?.steps?.forEach((step, index) => {
     document.getElementById(`step-copy-${index}`)?.addEventListener('click', () => void copyText(stepDetail(step)));
@@ -1899,14 +1897,13 @@ function renderActiveTab(force = false) {
     const diag = state.diagnostics || {};
     const threads = (state.threads || []).filter((thread) => thread.conversationId === cid && thread.threadId)
       .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
-    const control = renderControlBarHtml();
-    const sig = JSON.stringify([activeTab, control, s, diag, threads, state.quota, state.providerConfig,
+    const sig = JSON.stringify([activeTab, s, diag, threads, state.quota, state.providerConfig,
       threadPreview, forkedThreadId, [...pendingThreadActions]]);
     if (!force && sig === lastDynamicSig) return;
 
     const html = `
       <div style="display:grid;gap:12px;">
-        ${control}
+        ${renderQuotaCardHtml()}
         <section class="card">
           <div class="card-head"><span class="card-title">新对话默认模型与开关</span></div>
           <div class="grid-2 default-controls">
@@ -1928,70 +1925,56 @@ function renderActiveTab(force = false) {
               ${AUTO_MAX_EFFORTS.map((lv) => `<option value="${lv}" ${(s.autoMaxReasoningEffort || 'max') === lv ? 'selected' : ''}>不超过 ${lv}</option>`).join('')}
             </select></label>
           </div>
+          <label class="settings-check"><input type="checkbox" id="set-autosync" ${s.syncToConfigToml ? 'checked' : ''} />更改新对话默认模型或档位时同步写入 ~/.stepcode/config.toml</label>
         </section>
-        ${renderQuotaCardHtml()}
-        ${renderProviderCard()}
         <section class="card">
-          <div class="card-head"><span class="card-title">悬浮胶囊、超时策略与全局同步</span></div>
+          <div class="card-head"><span class="card-title">界面外观与运行策略</span></div>
           <div class="grid-2">
-            <div>
-              <div class="muted">界面高对比配色方案</div>
+            <label class="field"><span class="muted">外观主题</span>
               <select id="set-theme">
-                <option value="auto" ${(s.uiTheme || 'auto') === 'auto' ? 'selected' : ''}>高对比自动（跟随宿主深浅）</option>
-                <option value="dark" ${s.uiTheme === 'dark' ? 'selected' : ''}>护眼深色高对比</option>
-                <option value="light" ${s.uiTheme === 'light' ? 'selected' : ''}>清晰浅色高对比</option>
+                <option value="auto" ${(s.uiTheme || 'auto') === 'auto' ? 'selected' : ''}>自动（跟随 Antigravity 宿主）</option>
+                <option value="dark" ${s.uiTheme === 'dark' ? 'selected' : ''}>深色主题</option>
+                <option value="light" ${s.uiTheme === 'light' ? 'selected' : ''}>浅色主题</option>
               </select>
-            </div>
-            <div>
-              <div class="muted">悬浮胶囊停靠位置</div>
+            </label>
+            <label class="field"><span class="muted">悬浮胶囊停靠位置</span>
               <select id="set-dock">
                 <option value="dual" ${dockValue === 'dual' ? 'selected' : ''}>双栖：主窗口顶栏胶囊 + 右侧辅助栏</option>
                 <option value="composer" ${dockValue === 'composer' ? 'selected' : ''}>输入栏：聊天输入框底部 + 右侧辅助栏</option>
                 <option value="sidebar" ${dockValue === 'sidebar' ? 'selected' : ''}>仅右侧辅助栏（所有对话全局隐藏胶囊）</option>
               </select>
-            </div>
-            <div>
-              <div class="muted">单次 MCP 前台等待窗口（秒，10~120 防宿主超时，不影响总时长）</div>
-              <input type="number" id="set-wait" min="10" max="120" value="${esc(s.defaultWaitSec ?? 90)}" />
-            </div>
-            <div>
-              <div class="muted">无事件卡死检测（秒，填 0 = 不限制；有输出时自动续期）</div>
-              <input type="number" id="set-idle" min="0" max="86400" value="${esc(s.idleTimeoutSec ?? 0)}" />
-            </div>
-            <div>
-              <div class="muted">单任务最大总时长（秒，填 0 = 不限总时长）</div>
-              <input type="number" id="set-max" min="0" max="86400" value="${esc(s.maxRuntimeSec ?? 0)}" />
-            </div>
-          </div>
-          <div class="row" style="justify-content:space-between;">
-            <label class="row muted" style="cursor:pointer;">
-              <input type="checkbox" id="set-autosync" ${s.syncToConfigToml ? 'checked' : ''} style="width:auto;" />
-               <span>更改新对话默认模型或档位时同步写入 ~/.stepcode/config.toml</span>
             </label>
-            <button type="button" class="btn btn-primary" id="set-save-timeouts">保存参数</button>
+            <label class="field"><span class="muted">单次 MCP 前台等待窗口（秒）</span>
+              <input type="number" id="set-wait" min="10" max="120" value="${esc(s.defaultWaitSec ?? 90)}" />
+            </label>
+            <label class="field"><span class="muted">无事件卡死检测（秒，0 为不限制）</span>
+              <input type="number" id="set-idle" min="0" max="86400" value="${esc(s.idleTimeoutSec ?? 0)}" />
+            </label>
+            <label class="field"><span class="muted">单任务最大总时长（秒，0 为不限）</span>
+              <input type="number" id="set-max" min="0" max="86400" value="${esc(s.maxRuntimeSec ?? 0)}" />
+            </label>
           </div>
+          <div class="row settings-save-row"><button type="button" class="btn btn-primary" id="set-save-timeouts">保存参数</button></div>
         </section>
-
+        ${renderProviderCard()}
         ${renderThreadsCard(threads, cid)}
-
-        <section class="card">
-          <div class="card-head"><span class="card-title">本地运行诊断</span></div>
-          <div class="pre-box" data-scroll-key="diag-pre">${esc(JSON.stringify({
+        <details class="card diag-details" data-detail-key="local-diagnostics" ${isDetailOpen('local-diagnostics') ? 'open' : ''}>
+          <summary class="card-title">本地运行诊断<span class="diag-status">${diag.connected ? 'RPC 已连接' : 'RPC 待唤醒'} · ${diag.workerCount != null ? `${diag.workerCount} Workers` : 'Workers 未知'}</span></summary>
+          <pre class="pre-box" id="diag-pre" data-scroll-key="diag-pre">${esc(JSON.stringify({
             rpcConnected: diag.connected,
             rpcPid: diag.pid,
             stepcodeExecutable: diag.resolvedBin,
             workers: diag.workerCount,
             metadataError: diag.metadataError,
             configTomlDefaults: state.configDefaults,
-          }, null, 2))}</div>
-        </section>
+          }, null, 2))}</pre>
+        </details>
       </div>
     `;
     const oldCard = container.querySelector('#provider-card');
     const oldForm = oldCard && document.getElementById('provider-form');
     const providerVersion = JSON.stringify(state.providerConfig || {});
     if (patchSlotHtml(container, html, () => {
-      bindControlBarEvents();
       const card = container.querySelector('#provider-card');
       if (oldCard && oldCard.dataset.version === providerVersion) card.replaceWith(oldCard);
       else card.dataset.version = providerVersion;
@@ -2019,9 +2002,9 @@ function renderActiveTab(force = false) {
           const result = await api('/api/settings', { method: 'POST', body: { settings: { uiTheme } } });
           state.settings = result.settings || { ...state.settings, uiTheme };
           applyTheme();
-          showToast('已更新高对比配色方案');
+          showToast('已更新外观主题');
         } catch (err) {
-          showToast(`保存配色失败：${err.message}`);
+          showToast(`保存外观主题失败：${err.message}`);
         }
         await pollState(true);
       });

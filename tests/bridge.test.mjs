@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.5.2'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.6.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -1400,6 +1400,9 @@ test('面板智能选型选项、一键切换、上限与智选徽标不暴露�
   assert.match(visible, /智选/);
   assert.doesNotMatch(visible, /__agent_auto__/);
   assert.ok(getElementById('wb-auto-max-chips'));
+  assert.equal(getElementById('wb-quick-auto').textContent, '已开启智能选型');
+  assert.equal(getElementById('wb-refresh-quota').textContent, '↻ 刷新额度');
+  assert.match(getElementById('mon-control-slot').innerHTML, /更多 ▾/);
   getElementById('wb-quick-auto').click();
   await until(() => posts.some((post) => post.path === '/api/settings'));
   assert.deepEqual(posts.find((post) => post.path === '/api/settings').body.conversationState, {
@@ -1762,6 +1765,35 @@ test('慢速额度刷新不阻塞开关，切换对话后丢弃旧额度', async
   assert.ok(deliver.mock.calls.slice(-3).every((call) => call.arguments[0][0].ok === false));
 });
 
+test('UI 静态契约使用 AGY 宿主变量、细线组件与受限动效', () => {
+  const html = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/index.html'), 'utf8');
+  const css = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/styles.css'), 'utf8');
+  const overlay = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/overlay-client.js'), 'utf8');
+  assert.match(html, /<meta name="color-scheme" content="light dark"\s*\/>/);
+  assert.match(html, /正在连接 StepCode Bridge\.\.\./);
+  assert.match(css, /color-scheme:\s*light dark/);
+  assert.match(css, /accent-color:\s*var\(--cb-accent\)/);
+  assert.match(css, /scrollbar-color:\s*var\(--cb-scrollbar-thumb\) transparent/);
+  for (const token of ['background', 'card', 'card-border', 'foreground', 'muted-foreground', 'primary']) {
+    assert.ok(css.includes(`var(--${token}`), `missing host token ${token}`);
+  }
+  assert.match(css, /:root\[data-cb-theme="light"\]/);
+  assert.match(css, /:root\[data-cb-theme-pref="light"\]/);
+  assert.match(css, /:root\[data-cb-theme-pref="dark"\]/);
+  assert.match(css, /@supports not \(scrollbar-color: auto\)\s*\{\s*\*\s*\{\s*scrollbar-width:\s*auto;/s);
+  assert.match(css, /\.tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;[^}]*scrollbar-width:\s*none;/s);
+  assert.match(css, /\[aria-selected="true"\]::after\s*\{[^}]*border-block-end:\s*2px solid var\(--cb-accent\)/s);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.doesNotMatch(css, /transition\s*:\s*all/i);
+  assert.doesNotMatch(overlay, /transition\s*:\s*all/i);
+  assert.doesNotMatch(`${html}\n${css}\n${overlay}`, /—/);
+  assert.match(overlay, /height:\s*24px/);
+  assert.match(overlay, /rgba\(255, 255, 255, 0\.05\)/);
+  assert.match(overlay, /rgba\(15, 23, 42, 0\.035\)/);
+  assert.match(overlay, /\.pill-switch\.is-on\s*\{[^}]*background:\s*var\(--cb-on-bg\)/s);
+  assert.doesNotMatch(overlay, /<rect\b|linearGradient/i);
+});
+
 function createSidecarWindow(conversationId, fetch, { clipboard, tab = 'monitor' } = {}) {
   const dom = createMarkupFixture();
   const app = dom.create('app');
@@ -1805,7 +1837,7 @@ test('监控面板点击刷新额度后显示新余额，查询期间避免重�
   const toast = () => getElementById('toast-box').textContent || '';
   await until(button);
   assert.equal(getElementById('tab-content').getAttribute('data-layout'), 'monitor');
-  assert.match(app.innerHTML, /<img src="\/logo\.svg" width="30" height="30" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;"/);
+  assert.match(app.innerHTML, /<img src="\/logo\.svg" width="22" height="22" alt="StepFun" style="flex-shrink:0;background:transparent;border:none;"/);
   assert.match(control(), /余 90% · [¥￥]904\.08/);
   const first = button();
   first.click();
@@ -1859,8 +1891,17 @@ test('侧栏顶栏显示三个标签与刷新，闪电显示连接结果，主�
     ['monitor', '实时监控'], ['history', '调用记录'], ['settings', '模型设置'],
   ]);
   assert.match(header, /id="btn-refresh-top">刷新<\/button>/);
+  assert.match(header, /role="tablist" aria-label="面板视图"/);
+  assert.match(header, /aria-selected="true"[^>]*data-tab="monitor"/);
   assert.doesNotMatch(header, /btn-theme-cycle|data-tab="quick"/);
   assert.match(header, /<img src="\/logo\.svg"[^>]*>\s*<button[^>]*id="btn-test-conn"[\s\S]*?<\/button>\s*<div class="brand-text">/);
+  assert.equal(getElementById('btn-refresh-top').textContent, '刷新');
+  assert.equal(document.documentElement.getAttribute('data-cb-theme-pref'), 'light');
+  const access = getElementById('access-banner').innerHTML;
+  assert.match(access, /class="access-dot"/);
+  assert.match(access, /id="btn-toggle-stepcode"[^>]*>已关闭<\/button>/);
+  assert.doesNotMatch(access, /access-desc|已关闭 · 已拦截|border:\s*2px/);
+  assert.equal((access.match(/#panel-co/g) || []).length, 1);
   assert.equal(getElementById('set-theme'), null);
 
   const bolt = getElementById('btn-test-conn');
@@ -1900,6 +1941,7 @@ test('侧栏顶栏显示三个标签与刷新，闪电显示连接结果，主�
   theme.value = 'dark';
   theme.dispatchEvent(new Event('change'));
   await until(() => document.documentElement.getAttribute('data-cb-theme') === 'dark');
+  assert.equal(document.documentElement.getAttribute('data-cb-theme-pref'), 'dark');
   assert.deepEqual(posts.at(-1), { path: '/api/settings', body: { settings: { uiTheme: 'dark' } } });
 });
 
@@ -2021,6 +2063,32 @@ test('费用与额度卡片显示缓存读取占比', async () => {
   assert.match(getElementById('tab-content').innerHTML, /缓存读取 <b>922<\/b> \(92\.2%\)/);
 });
 
+test('模型设置移除重复工作台并收起本地诊断', async () => {
+  const cid = 'panel-settings-dedup';
+  const state = {
+    settings: { uiTheme: 'light', syncToConfigToml: true },
+    models: [],
+    diagnostics: { connected: true, workerCount: 2 },
+    conversationId: cid,
+    conversationActiveJobs: [],
+    conversationHistory: [],
+    threads: [],
+  };
+  const { getElementById } = createSidecarWindow(cid, async () => Response.json(state), { tab: 'settings' });
+  await until(() => getElementById('refresh-quota'));
+  const html = getElementById('tab-content').innerHTML;
+  assert.doesNotMatch(html, /wb-model-sel|wb-effort-sel|wb-quick-auto|mon-control-slot/);
+  assert.equal(getElementById('wb-model-sel'), null);
+  assert.match(html, /新对话默认模型与开关/);
+  assert.ok(html.indexOf('id="set-autosync"') < html.indexOf('界面外观与运行策略'));
+  assert.match(html, /自动（跟随 Antigravity 宿主）/);
+  assert.match(html, /深色主题/);
+  assert.match(html, /浅色主题/);
+  assert.match(html, /<details class="card diag-details" data-detail-key="local-diagnostics"\s*>/);
+  assert.match(html, /RPC 已连接 · 2 Workers/);
+  assert.match(html, /id="diag-pre"/);
+});
+
 test('任务详情展示首字、1M 上下文与按文件补丁并支持复制', async () => {
   const cid = 'panel-metrics';
   const patch = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n';
@@ -2053,6 +2121,10 @@ test('任务详情展示首字、1M 上下文与按文件补丁并支持复制',
   assert.match(inspector(), /复制补丁/);
   assert.match(inspector(), /复制预览/);
   assert.match(inspector(), /data-detail-key="step:metrics-job:read-1"/);
+  assert.match(inspector(), /class="inspector-disclosures"/);
+  assert.doesNotMatch(inspector(), /id="btn-copy-reply"/);
+  assert.equal((inspector().match(/id="btn-copy-reply-bottom"/g) || []).length, 1);
+  assert.doesNotMatch(inspector(), /📋|tl-chevron/);
   getElementById('diff-copy-0').click();
   await until(() => copied.includes('diff --git'));
   assert.equal(copied, patch);
