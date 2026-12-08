@@ -2,6 +2,14 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [1.5.2] - 2026-12-08
+
+### 胶囊显隐路由修复与免重启兼容
+
+- 补齐 Sidecar 的 `POST /api/capsule-visibility` 转发路由，修复右侧面板点击「隐藏胶囊 / 显示胶囊」时的 HTTP 404。
+- `/api/settings` 新增 `capsuleVisibility` 兼容载荷，并同步 `capsuleHidden` 状态变更，确保旧 Sidecar 进程无需重启即可无缝回退。
+- 前端在胶囊路由返回 404 时自动回退到兼容接口；新增路由一致性守卫与旧 Sidecar 回退测试，防止再次漏配路由。
+
 ## [1.5.1] - 2026-12-08
 
 ### 按对话窗口独立记忆胶囊显隐

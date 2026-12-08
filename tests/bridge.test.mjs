@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.5.1'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.5.2'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -1547,6 +1547,86 @@ test('胶囊按对话独立隐藏，路由切换零延迟显隐且面板恢复�
   assert.equal(restored.visible, true);
   assert.equal(restored.settings.capsuleDockMode, 'dual');
   await httpBridge.dispatchApi('POST', '/api/settings', {}, { settings: { uiTheme: 'dark' } });
+  assert.equal(settingsChanged, 4);
+});
+
+test('Sidecar 路由一致性守卫覆盖面板调用的全部 /api 路径', () => {
+  const sidecarSource = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/main.mjs'), 'utf8');
+  const panelSource = readFileSync(join(PLUGIN_ROOT, 'sidecars/panel/web/app.js'), 'utf8');
+  const registeredRoutes = new Set(
+    [...sidecarSource.matchAll(/const (?:GET|POST)_ROUTES = \[([\s\S]*?)\];/g)]
+      .flatMap((match) => [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map((route) => route[1])),
+  );
+  const panelRoutes = [...panelSource.matchAll(/\bapi\(\s*[`'"]([^`'"?]+)(?:\?[^`'"]*)?[`'"]/g)]
+    .map((match) => match[1]);
+  assert.ok(registeredRoutes.size > 0, 'Sidecar route tables must not be empty');
+  assert.ok(panelRoutes.length > 0, 'Panel API calls must not be empty');
+  for (const route of new Set(panelRoutes)) {
+    assert.ok(registeredRoutes.has(route), `Panel calls ${route}, but the Sidecar does not register it`);
+  }
+});
+
+test('旧版 Sidecar 胶囊路由返回 404 时面板自动回退并完成当前对话显隐', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  const cid = 'panel-capsule-fallback';
+  let settingsChanged = 0;
+  const httpBridge = new HttpBridgeServer({ hub, onSettingsChanged: () => { settingsChanged++; } });
+  const panelState = {
+    settings: hub.store.getSettings(), models: [], diagnostics: {}, effectiveDefaults: {}, conversationId: cid,
+    conversationState: hub.store.getConversationState(cid), conversationStates: hub.conversationResponse(cid).conversationStates,
+    conversationActiveJobs: [], conversationHistory: [], threads: [],
+  };
+  const posts = [];
+  const { getElementById } = createSidecarWindow(cid, async (path, { method, body }) => {
+    if (method === 'POST') {
+      const payload = JSON.parse(body);
+      posts.push({ path, method, body: payload });
+      if (path === '/api/capsule-visibility') {
+        return Response.json({ error: 'Not found: POST /api/capsule-visibility' }, { status: 404 });
+      }
+      if (path === '/api/settings') {
+        const result = await httpBridge.dispatchApi(method, path, {}, payload);
+        Object.assign(panelState, result);
+        return Response.json(result);
+      }
+    }
+    return Response.json(panelState);
+  }, { tab: 'settings' });
+
+  await until(() => getElementById('set-dock') && getElementById('btn-toggle-capsule'));
+  assert.equal(getElementById('btn-toggle-capsule').textContent, '隐藏胶囊');
+  getElementById('btn-toggle-capsule').click();
+  await until(() => posts.some((post) => post.path === '/api/settings'));
+  assert.equal(getElementById('btn-toggle-capsule')?.textContent, '显示胶囊', getElementById('toast-box').textContent);
+  assert.deepEqual(posts, [
+    { path: '/api/capsule-visibility', method: 'POST', body: { conversationId: cid, visible: false } },
+    { path: '/api/settings', method: 'POST', body: { capsuleVisibility: { conversationId: cid, visible: false } } },
+  ]);
+  assert.equal(hub.store.getConversationState(cid).capsuleHidden, true);
+  assert.equal(settingsChanged, 1);
+  assert.match(getElementById('toast-box').textContent, /已隐藏当前对话的悬浮胶囊/);
+  assert.doesNotMatch(getElementById('toast-box').textContent, /失败|404/);
+
+  getElementById('btn-toggle-capsule').click();
+  await until(() => getElementById('btn-toggle-capsule')?.textContent === '隐藏胶囊');
+  assert.deepEqual(posts.slice(2), [
+    { path: '/api/capsule-visibility', method: 'POST', body: { conversationId: cid, visible: true } },
+    { path: '/api/settings', method: 'POST', body: { capsuleVisibility: { conversationId: cid, visible: true } } },
+  ]);
+  assert.equal(hub.store.getConversationState(cid).capsuleHidden, false);
+  assert.equal(settingsChanged, 2);
+  assert.match(getElementById('toast-box').textContent, /已恢复显示当前对话的悬浮胶囊/);
+  assert.doesNotMatch(getElementById('toast-box').textContent, /失败|404/);
+
+  await assert.rejects(
+    httpBridge.dispatchApi('POST', '/api/settings', {}, { capsuleVisibility: { conversationId: cid, visible: 'false' } }),
+    (err) => err.statusCode === 400,
+  );
+  await httpBridge.dispatchApi('POST', '/api/settings', {}, { conversationId: cid, conversationState: { capsuleHidden: true } });
+  assert.equal(hub.store.getConversationState(cid).capsuleHidden, true);
+  assert.equal(settingsChanged, 3);
+  await httpBridge.dispatchApi('POST', '/api/settings', {}, { conversationId: cid, settings: { capsuleHidden: false } });
+  assert.equal(hub.store.getConversationState(cid).capsuleHidden, false);
   assert.equal(settingsChanged, 4);
 });
 

@@ -56,6 +56,7 @@ app.page('/logo.svg', () => {
 const GET_ROUTES = ['/api/ping', '/api/state', '/api/models', '/api/job'];
 const POST_ROUTES = [
   '/api/settings',
+  '/api/capsule-visibility',
   '/api/provider-config',
   '/api/access',
   '/api/sync-config',

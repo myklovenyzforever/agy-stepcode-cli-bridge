@@ -7,7 +7,7 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '1.5.1',
+  version: '1.5.2',
 };
 
 const TOOLS = [

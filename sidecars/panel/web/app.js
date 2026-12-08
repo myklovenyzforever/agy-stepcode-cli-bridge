@@ -440,7 +440,11 @@ async function api(path, { method = 'GET', body } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok || data?.ok === false) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -448,8 +452,19 @@ async function updateAccessApi(accessPayload) {
   try {
     return await api('/api/access', { method: 'POST', body: accessPayload });
   } catch (err) {
-    if (String(err?.message || '').includes('404')) {
+    if (err?.status === 404 || /404|not found/i.test(String(err?.message || ''))) {
       return api('/api/settings', { method: 'POST', body: { access: accessPayload } });
+    }
+    throw err;
+  }
+}
+
+async function updateCapsuleVisibilityApi(visibilityPayload) {
+  try {
+    return await api('/api/capsule-visibility', { method: 'POST', body: visibilityPayload });
+  } catch (err) {
+    if (err?.status === 404 || /404|not found/i.test(String(err?.message || ''))) {
+      return api('/api/settings', { method: 'POST', body: { capsuleVisibility: visibilityPayload } });
     }
     throw err;
   }
@@ -702,7 +717,7 @@ function updateAccessBanner() {
     const target = getCurrentConvId();
     const capsuleVisible = isCapsuleVisible(target);
     try {
-      const res = await api('/api/capsule-visibility', { method: 'POST', body: { conversationId: target || undefined, visible: !capsuleVisible } });
+      const res = await updateCapsuleVisibilityApi({ conversationId: target || undefined, visible: !capsuleVisible });
       if (target) {
         if (!applyConfigResponse(res, target)) return;
       } else {
