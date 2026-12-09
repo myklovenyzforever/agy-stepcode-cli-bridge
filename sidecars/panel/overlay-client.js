@@ -74,6 +74,12 @@
   let lastRenderSig = '';
   let openingSidebar = false;
   let failedSidebarOpenFor;
+  let sidebarHint = null;
+  let sidebarHintTimer = null;
+  let sidebarFailureTimer = null;
+  let pendingNewConvAccess = null;
+  let acknowledgedNewConv = null;
+  let lastRenderedCid;
   let refreshingQuota = false;
   let hidingGlobalCapsule = false;
   let quotaRefreshFailure = null;
@@ -122,9 +128,14 @@
   }
 
   function isConversationEnabled(cid) {
+    if (!cid) {
+      if (pendingNewConvAccess !== null) return pendingNewConvAccess;
+      if (typeof state.pendingNewConversationAccess === 'boolean') return state.pendingNewConversationAccess;
+      return Boolean(state.settings?.defaultStepCodeEnabled);
+    }
     const conv = getConvSummary(cid);
     if (conv) return Boolean(conv.enabled);
-    if (cid && state.stepcodeAccess?.conversationId === cid) return Boolean(state.stepcodeAccess.enabled);
+    if (state.stepcodeAccess?.conversationId === cid) return Boolean(state.stepcodeAccess.enabled);
     return Boolean(state.settings?.defaultStepCodeEnabled);
   }
 
@@ -149,11 +160,34 @@
       || isConversationCapsuleHidden(cid);
   }
 
+  function clearSidebarHint() {
+    if (sidebarHintTimer !== null) clearTimeout(sidebarHintTimer);
+    sidebarHintTimer = null;
+    sidebarHint = null;
+  }
+
+  function showSidebarHint(text, duration = 2800) {
+    if (sidebarHintTimer !== null) clearTimeout(sidebarHintTimer);
+    sidebarHint = { cid: getCurrentConversationId(), text };
+    sidebarHintTimer = setTimeout(() => {
+      sidebarHint = null;
+      sidebarHintTimer = null;
+      if (!disposed) renderCapsule();
+    }, duration);
+  }
+
+  function clearSidebarFailure() {
+    if (sidebarFailureTimer !== null) clearTimeout(sidebarFailureTimer);
+    sidebarFailureTimer = null;
+    failedSidebarOpenFor = undefined;
+  }
+
   async function openRightSidebar() {
     if (openingSidebar) return;
     const cid = getCurrentConversationId();
     openingSidebar = true;
-    failedSidebarOpenFor = undefined;
+    clearSidebarFailure();
+    clearSidebarHint();
     renderCapsule();
 
     const toggleSelector = '[data-testid="toggle-aux-sidebar"]';
@@ -211,6 +245,7 @@
 
     try {
       if (bridgeVisible()) return;
+      if (!cid && !document.querySelector(toggleSelector)) return;
       const toggle = await waitFor(() => document.querySelector(toggleSelector));
       if (!toggle) return;
       if (toggle.getAttribute('aria-expanded') === 'false') toggle.click();
@@ -248,7 +283,19 @@
     } catch {} finally {
       let visible = false;
       try { visible = bridgeVisible(); } catch {}
-      if (!visible) failedSidebarOpenFor = cid;
+      if (!visible) {
+        if (!cid) {
+          showSidebarHint('发消息后可开面板');
+        } else {
+          failedSidebarOpenFor = cid;
+          if (sidebarFailureTimer !== null) clearTimeout(sidebarFailureTimer);
+          sidebarFailureTimer = setTimeout(() => {
+            if (failedSidebarOpenFor === cid) failedSidebarOpenFor = undefined;
+            sidebarFailureTimer = null;
+            if (!disposed) renderCapsule();
+          }, 4000);
+        }
+      }
       openingSidebar = false;
       if (!disposed) renderCapsule();
     }
@@ -600,7 +647,46 @@
 
   async function toggleStepCodeAccess() {
     const cid = getCurrentConversationId();
-    if (!cid) return openRightSidebar();
+    if (!cid) {
+      if (pendingAccess.has(null)) return;
+      const previousPending = pendingNewConvAccess;
+      const previousSnapshot = state.pendingNewConversationAccess;
+      const nextEnabled = !isConversationEnabled(null);
+      acknowledgedNewConv = null;
+      pendingNewConvAccess = nextEnabled;
+      state.pendingNewConversationAccess = nextEnabled;
+      pendingAccess.set(null, nextEnabled);
+      renderCapsule();
+      try {
+        const res = await callViaCdp('/api/access', 'POST', { pendingNewConversation: true, enabled: nextEnabled });
+        if (res?.settings) state.settings = res.settings;
+        const promotedCid = res?.stepcodeAccess?.conversationId;
+        if (promotedCid) {
+          const summary = res?.conversationStates?.[promotedCid] || { conversationId: promotedCid, enabled: res.stepcodeAccess.enabled };
+          state.conversationStates = { ...state.conversationStates, [promotedCid]: summary };
+          acknowledgedNewConv = { cid: promotedCid, enabled: res.stepcodeAccess.enabled, expiresAt: Date.now() + 12_000 };
+          if (Number.isFinite(summary.updatedAt)) acknowledgedAccess.set(promotedCid, summary);
+          if (getCurrentConversationId() === promotedCid) pendingNewConvAccess = res?.pendingNewConversationAccess ?? null;
+        } else {
+          pendingNewConvAccess = typeof res?.pendingNewConversationAccess === 'boolean' ? res.pendingNewConversationAccess : null;
+        }
+        if (res?.stepcodeAccess?.conversationId == null) state.stepcodeAccess = res.stepcodeAccess;
+        if (res?.pendingNewConversationAccess !== undefined) state.pendingNewConversationAccess = res.pendingNewConversationAccess;
+        else if (!promotedCid) state.pendingNewConversationAccess = pendingNewConvAccess;
+        if (!promotedCid) {
+          acknowledgedNewConv = { cid: null, enabled: res?.stepcodeAccess?.enabled ?? nextEnabled, expiresAt: Date.now() + 12_000 };
+        }
+      } catch {
+        if (!getCurrentConversationId()) {
+          pendingNewConvAccess = previousPending;
+          state.pendingNewConversationAccess = previousSnapshot;
+        }
+      } finally {
+        pendingAccess.delete(null);
+        if (!disposed) renderCapsule();
+      }
+      return;
+    }
     if (pendingAccess.has(cid)) return;
     const nextEnabled = !isConversationEnabled(cid);
     pendingAccess.set(cid, nextEnabled);
@@ -705,6 +791,36 @@
     currentTheme = (prefTheme === 'dark' || prefTheme === 'light') ? prefTheme : detectTheme();
     const themeCls = currentTheme === 'light' ? 'theme-light' : 'theme-dark';
     const cid = getCurrentConversationId();
+    if (lastRenderedCid === null && cid !== null) {
+      const armed = pendingNewConvAccess ?? state.pendingNewConversationAccess;
+      if (typeof armed === 'boolean' && !getConvSummary(cid) && !pendingAccess.has(cid)) {
+        displayAccess(cid, armed);
+        acknowledgedNewConv = { cid, enabled: armed, expiresAt: Date.now() + 12_000 };
+        pendingAccess.set(cid, armed);
+        void callViaCdp('/api/access', 'POST', { conversationId: cid, enabled: armed, claimPending: true }).then((res) => {
+          const summary = res?.conversationStates?.[cid];
+          if (summary) {
+            state.conversationStates = { ...state.conversationStates, [cid]: summary };
+            if (Number.isFinite(summary.updatedAt)) acknowledgedAccess.set(cid, summary);
+          }
+          if (typeof res?.stepcodeAccess?.enabled === 'boolean') displayAccess(cid, res.stepcodeAccess.enabled);
+          if (res?.pendingNewConversationAccess !== undefined) state.pendingNewConversationAccess = res.pendingNewConversationAccess;
+          acknowledgedNewConv = null;
+        }).catch(() => {
+          acknowledgedNewConv = null;
+          if (getCurrentConversationId() === cid) {
+            const conversationStates = { ...state.conversationStates };
+            delete conversationStates[cid];
+            state.conversationStates = conversationStates;
+          }
+        }).finally(() => {
+          pendingAccess.delete(cid);
+          if (!disposed) renderCapsule();
+        });
+      }
+      if (acknowledgedNewConv?.cid === cid) pendingNewConvAccess = null;
+    }
+    lastRenderedCid = cid;
     if (isCapsuleHiddenNow(cid)) {
       lastRenderSig = '';
       capsuleHost.remove();
@@ -754,7 +870,8 @@
       ? `StepCode · ${mName} · ${fmtDur(getLiveElapsedMs(active))}${liveSpeed ? ` · ${liveSpeed} tok/s` : ''}`
       : autoModel ? 'StepCode · 智选' : `StepCode · ${mName}`;
     const sidebarOpenFailed = failedSidebarOpenFor === cid;
-    const label = openingSidebar ? '正在打开…' : liveLabel + (sidebarOpenFailed ? ' · 打开失败' : '');
+    const sidebarHintText = sidebarHint?.cid === cid ? sidebarHint.text : null;
+    const label = openingSidebar ? '正在打开…' : liveLabel + (sidebarOpenFailed ? ' · 打开失败' : sidebarHintText ? ` · ${sidebarHintText}` : '');
     const failure = cid ? (state.recentFailures || []).find((item) => item.conversationId === cid) || latestHist : null;
     const failureAge = Date.now() - Date.parse(failure?.finishedAt);
     const recentFailure = ['failed', 'interrupted'].includes(failure?.status) && failureAge >= 0 && failureAge < 30_000;
@@ -765,8 +882,13 @@
     const modelProvider = (active && state.configDefaults?.defaultProvider) || provider;
     const fullModel = active?.modelFullId || (modelProvider && !model.includes('/') ? `${modelProvider}/${model}` : model);
     const amount = displayQuota?.unlimited ? '' : formatQuotaAmount(displayQuota);
+    const switchTitle = !cid
+      ? isOn ? '已为新建对话预开启 StepCode（发送首条消息自动生效，点击取消）' : '为即将新建的对话预开启 StepCode（发送首条消息自动生效）'
+      : isOn ? '关闭当前对话的 StepCode 调用' : '开启当前对话的 StepCode 调用';
     const capTitle = [
-      sidebarOpenFailed ? '打开失败，可从右侧栏插件菜单进入 StepCode Bridge' : '点击直接打开右侧 StepCode Bridge 面板',
+      sidebarOpenFailed ? '打开失败，可从右侧栏插件菜单进入 StepCode Bridge'
+        : !cid ? '发送首条消息后可打开右侧 StepCode Bridge 面板'
+          : sidebarHintText || '点击直接打开右侧 StepCode Bridge 面板',
       `模型 ${fullModel} · 思考档位 ${effort}`,
       (active ? activeAuto : autoModel || autoEffort) && '（Gemini 智能选型）',
       active && `阶段 ${phaseZhMap[active.phase] || active.phase || '执行中'}${myJobs.length > 1 ? ` · ${myJobs.length} 项任务` : ''}`,
@@ -793,7 +915,7 @@
     capsuleRoot.innerHTML = `
       <div class="${themeCls}">
         <div class="pill-wrap${statusClass}">
-          <button type="button" role="switch" aria-checked="${isOn}" aria-label="当前对话的 StepCode 开关" class="pill-switch ${isOn ? 'is-on' : ''}" id="cap-switch" ${pending ? 'disabled' : ''} title="${isOn ? '关闭当前对话的 StepCode 调用' : '开启当前对话的 StepCode 调用'}">
+          <button type="button" role="switch" aria-checked="${isOn}" aria-label="当前对话的 StepCode 开关" class="pill-switch ${isOn ? 'is-on' : ''}" id="cap-switch" ${pending ? 'disabled' : ''} title="${switchTitle}">
             <span>${isOn ? '● 开' : '○ 关'}</span>
           </button>
           <button type="button" class="pill" id="cap-btn" title="${esc(capTitle)}" aria-busy="${openingSidebar}">
@@ -864,7 +986,7 @@
   }, 1500);
 
   window[GLOBAL_KEY] = {
-    version: cfg.version || '1.6.0',
+    version: cfg.version || '1.6.1',
     isOpen: () => false,
     getState: () => state,
     updateState(next) {
@@ -872,6 +994,34 @@
       state = next;
       stateReceivedAt = Date.now();
       syncLiveTick();
+      if (pendingNewConvAccess !== null || pendingAccess.has(null)) {
+        state.pendingNewConversationAccess = pendingNewConvAccess ?? state.pendingNewConversationAccess;
+      }
+      if (acknowledgedNewConv) {
+        if (Date.now() > acknowledgedNewConv.expiresAt) {
+          acknowledgedNewConv = null;
+        } else if (acknowledgedNewConv.cid == null) {
+          const defaultEnabled = Boolean(state.settings?.defaultStepCodeEnabled);
+          const pending = state.pendingNewConversationAccess;
+          if (pending === acknowledgedNewConv.enabled || (pending == null && acknowledgedNewConv.enabled === defaultEnabled)) {
+            acknowledgedNewConv = null;
+          } else {
+            state.pendingNewConversationAccess = acknowledgedNewConv.enabled === defaultEnabled ? null : acknowledgedNewConv.enabled;
+            state.stepcodeAccess = { enabled: acknowledgedNewConv.enabled, conversationId: null,
+              scope: state.pendingNewConversationAccess !== null ? 'pending_new_conversation' : 'default',
+              defaultStepCodeEnabled: defaultEnabled };
+          }
+        } else {
+          const summary = getConvSummary(acknowledgedNewConv.cid);
+          if (summary?.enabled === acknowledgedNewConv.enabled && Number.isFinite(summary?.updatedAt)) {
+            acknowledgedNewConv = null;
+          } else {
+            state.conversationStates = { ...state.conversationStates,
+              [acknowledgedNewConv.cid]: { ...summary, conversationId: acknowledgedNewConv.cid, enabled: acknowledgedNewConv.enabled } };
+            displayAccess(acknowledgedNewConv.cid, acknowledgedNewConv.enabled);
+          }
+        }
+      }
       // HTTP acknowledgements can arrive ahead of an older CDP snapshot already in flight.
       for (const [cid, summary] of acknowledgedAccess) {
         if (getConvSummary(cid)?.updatedAt >= summary.updatedAt) acknowledgedAccess.delete(cid);
@@ -880,7 +1030,7 @@
           displayAccess(cid, summary.enabled);
         }
       }
-      for (const [cid, enabled] of pendingAccess) displayAccess(cid, enabled);
+      for (const [cid, enabled] of pendingAccess) if (cid !== null) displayAccess(cid, enabled);
       for (const [cid, summary] of acknowledgedVisibility) {
         if (getConvSummary(cid)?.updatedAt >= summary.updatedAt) acknowledgedVisibility.delete(cid);
         else state.conversationStates = { ...state.conversationStates, [cid]: summary };
@@ -893,6 +1043,8 @@
     dispose() {
       disposed = true;
       clearInterval(dockTimer);
+      clearSidebarHint();
+      clearSidebarFailure();
       syncLiveTick();
       window.removeEventListener('popstate', renderCapsule);
       window.removeEventListener('hashchange', renderCapsule);

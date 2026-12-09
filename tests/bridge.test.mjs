@@ -162,7 +162,7 @@ test('MCP、Sidecar HTTP 与单例 Hub 使用隔离的 StepCode RPC 和费用端
 
   await t.test('服务发现与冷启动期间的模型目录、费用和 OFF 硬开关', async () => {
     const [a,b] = await Promise.all([peer.rpc('initialize', { protocolVersion: '2025-03-26' }), other.rpc('initialize', {})]);
-    assert.equal(a.serverInfo.version, '1.6.0'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
+    assert.equal(a.serverInfo.version, '1.6.1'); assert.equal(b.serverInfo.name, 'agy-stepcode-bridge');
     const { tools } = await peer.rpc('tools/list');
     assert.deepEqual(tools.map((v) => v.name).sort(), ['models','read_slice','run','sessions','ui','wait'].map((v) => 'stepcode_' + v));
     assert.deepEqual(tools.find((v) => v.name === 'stepcode_run').inputSchema.properties.reasoningEffort.enum, REASONING_EFFORTS);
@@ -743,6 +743,72 @@ function createAutoSelectionHub(t) {
   return { hub, home, data, work, root };
 }
 
+test('新建对话预开启只认领全新对话，MCP/状态入口与 HTTP 兼容路径一致', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.warmMetadata = async () => ({});
+  let settingsChanged = 0;
+  const httpBridge = new HttpBridgeServer({ hub, onSettingsChanged: () => { settingsChanged++; } });
+  const oldCid = 'pending-old-conversation';
+  hub.store.setConversationPermission(oldCid, false);
+
+  let result = await httpBridge.dispatchApi('POST', '/api/settings', {}, {
+    conversationId: oldCid,
+    access: { pendingNewConversation: true, enabled: true },
+  });
+  assert.equal(result.pendingNewConversationAccess, true);
+  assert.equal(result.stepcodeAccess.scope, 'pending_new_conversation');
+  assert.equal(hub.store.getSettings().defaultStepCodeEnabled, false);
+  assert.deepEqual(hub.getPendingAccessView(), {
+    enabled: true, conversationId: null, scope: 'pending_new_conversation',
+    defaultStepCodeEnabled: false, pendingNewConversation: true,
+  });
+  assert.equal(settingsChanged, 1);
+
+  hub.claimPendingNewConversationAccess(oldCid);
+  assert.equal(hub.getPendingNewConversationAccess(), true, '老对话不得消费 pending');
+  assert.equal(hub.store.getConversationState(oldCid).enabled, false, '老对话开关不得被覆盖');
+
+  result = await hub.getModelsAndQuota({ conversationId: 'pending-mcp-first' });
+  assert.equal(result.stepcodeAccess.enabled, true);
+  assert.equal(hub.store.getConversationState('pending-mcp-first').enabled, true);
+  assert.equal(hub.getPendingNewConversationAccess(), null, 'MCP 先到也必须原子消费 pending');
+
+  result = await httpBridge.dispatchApi('POST', '/api/access', {}, {
+    pendingNewConversation: true, enabled: true,
+  });
+  assert.equal(result.pendingNewConversationAccess, true);
+  assert.equal(settingsChanged, 2);
+  assert.equal(hub.requireAccess({ conversationId: 'pending-run-first' }).enabled, true);
+  assert.equal(hub.store.getConversationState('pending-run-first').enabled, true);
+  assert.equal(hub.getPendingNewConversationAccess(), null);
+
+  await httpBridge.dispatchApi('POST', '/api/settings', {}, {
+    access: { pendingNewConversation: true, enabled: true },
+  });
+  result = await hub.getState({ conversationId: 'pending-state-first', view: 'monitor' });
+  assert.equal(result.stepcodeAccess.enabled, true);
+  assert.equal(result.pendingNewConversationAccess, null);
+  assert.equal(hub.store.getConversationState('pending-state-first').enabled, true);
+
+  await httpBridge.dispatchApi('POST', '/api/access', {}, {
+    pendingNewConversation: true, enabled: true,
+  });
+  result = await httpBridge.dispatchApi('POST', '/api/access', {}, {
+    pendingNewConversation: true, enabled: false,
+  });
+  assert.equal(result.pendingNewConversationAccess, null);
+  assert.equal(result.stepcodeAccess.enabled, false);
+  assert.equal(settingsChanged, 5);
+  await assert.rejects(
+    async () => hub.requireAccess({ conversationId: 'pending-next-conversation' }),
+    (err) => err.statusCode === 403,
+  );
+  await assert.rejects(
+    httpBridge.dispatchApi('POST', '/api/access', {}, { pendingNewConversation: true, enabled: 'yes' }),
+    (err) => err.statusCode === 400,
+  );
+});
+
 test('智能选模常量、设置归一化与对话独立智能状态', (t) => {
   assert.equal(AGENT_AUTO, '__agent_auto__');
   assert.deepEqual(AUTO_MAX_REASONING_EFFORTS, ['high', 'xhigh', 'max']);
@@ -1252,7 +1318,7 @@ function createCapsuleWindow() {
       if (selector === '[class*="@container/titlebar"]') return byId('pane');
       return null;
     },
-    querySelectorAll: () => [editor],
+    querySelectorAll: (selector) => selector.startsWith('iframe') ? [] : [editor],
   };
   const location = new URL('http://localhost/c/current');
   const window = Object.assign(new EventTarget(), { location, navigation: new EventTarget() });
@@ -1651,6 +1717,133 @@ test('胶囊隐藏请求失败时立即恢复当前对话 DOM，且重复点击�
   assert.ok(host.shadowRoot.getElementById('cap-hide'));
 });
 
+test('新建对话胶囊预开启、路由切换零闪烁且不误改老对话', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateSettings({ defaultStepCodeEnabled: false, enableWindowOverlay: true, capsuleDockMode: 'dual' });
+  hub.store.setConversationPermission('capsule-pending-old', false);
+  const httpBridge = new HttpBridgeServer({ hub });
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/new';
+  let overlay = load();
+  const injector = new CdpCapsuleInjector({ hub, httpBridge });
+  connectCapsuleWindow(injector, context);
+  t.mock.method(injector, '_discoverTargets', async () => [{ wsUrl: 'fixture', url: context.location.href, title: 'Antigravity' }]);
+  t.after(() => injector.dispose());
+  await injector.syncNow();
+  overlay = context.window.__AGYStepCodeBridgeOverlay;
+
+  const shadow = byId('agy-stepcode-bridge-capsule').shadowRoot;
+  const queue = () => context.window.__AGYStepCodeBridgeConfig.rpcQueue;
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('aria-checked'), 'false');
+  shadow.getElementById('cap-switch').click();
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('aria-checked'), 'true');
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('title'), '已为新建对话预开启 StepCode（发送首条消息自动生效，点击取消）');
+  assert.deepEqual(JSON.parse(JSON.stringify(queue()[0].body)), { pendingNewConversation: true, enabled: true });
+  assert.doesNotMatch(shadow.getElementById('cap-label').textContent, /打开失败/);
+  await injector._drainRpcQueues();
+  assert.equal(hub.getPendingNewConversationAccess(), true);
+
+  context.location.pathname = '/c/capsule-brand-new';
+  context.window.navigation.dispatchEvent(new Event('currententrychange'));
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('aria-checked'), 'true', '切入新对话时不得先闪成关闭');
+  assert.equal(overlay.getState().conversationStates['capsule-brand-new'].enabled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(queue()[0].body)), {
+    conversationId: 'capsule-brand-new', enabled: true, claimPending: true,
+  });
+  await injector._drainRpcQueues();
+  assert.equal(hub.store.getConversationState('capsule-brand-new').enabled, true);
+  assert.equal(hub.getPendingNewConversationAccess(), null);
+
+  context.location.pathname = '/new';
+  context.window.navigation.dispatchEvent(new Event('currententrychange'));
+  shadow.getElementById('cap-switch').click();
+  await injector._drainRpcQueues();
+  assert.equal(hub.getPendingNewConversationAccess(), true);
+  context.location.pathname = '/c/capsule-pending-old';
+  context.window.navigation.dispatchEvent(new Event('currententrychange'));
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('aria-checked'), 'false');
+  assert.equal(queue().length, 0, '切换到已有老对话不得提交认领请求');
+  assert.equal(hub.store.getConversationState('capsule-pending-old').enabled, false);
+  assert.equal(hub.getPendingNewConversationAccess(), true);
+});
+
+test('CDP 同步在新建对话页隔离 activeId，并只认领全新对话', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.store.updateSettings({ defaultStepCodeEnabled: false, enableWindowOverlay: true, capsuleDockMode: 'dual' });
+  hub.store.setConversationPermission('cdp-active-other', false);
+  hub.store.setConversationPermission('cdp-pending-old', false);
+  hub.setActiveConversation('cdp-active-other');
+  const httpBridge = new HttpBridgeServer({ hub });
+  await httpBridge.dispatchApi('POST', '/api/access', {}, { pendingNewConversation: true, enabled: true });
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/new';
+  let overlay = load();
+  const injector = new CdpCapsuleInjector({ hub, httpBridge });
+  connectCapsuleWindow(injector, context);
+  t.mock.method(injector, '_discoverTargets', async () => [{ wsUrl: 'fixture', url: context.location.href, title: 'Antigravity' }]);
+  t.after(() => injector.dispose());
+
+  await injector.syncNow();
+  overlay = context.window.__AGYStepCodeBridgeOverlay;
+  assert.equal(overlay.getState().stepcodeAccess.conversationId, null);
+  assert.equal(overlay.getState().stepcodeAccess.scope, 'pending_new_conversation');
+  assert.equal(overlay.getState().stepcodeAccess.enabled, true);
+  assert.equal(byId('agy-stepcode-bridge-capsule').shadowRoot.getElementById('cap-switch').getAttribute('aria-checked'), 'true');
+
+  context.location.pathname = '/c/cdp-brand-new';
+  await injector.syncNow();
+  assert.equal(hub.store.getConversationState('cdp-brand-new').enabled, true);
+  assert.equal(hub.getPendingNewConversationAccess(), null);
+  assert.equal(overlay.getState().stepcodeAccess.conversationId, 'cdp-brand-new');
+  assert.equal(overlay.getState().stepcodeAccess.enabled, true);
+
+  await httpBridge.dispatchApi('POST', '/api/access', {}, { pendingNewConversation: true, enabled: true });
+  context.location.pathname = '/new';
+  await injector.syncNow();
+  context.location.pathname = '/c/cdp-pending-old';
+  await injector.syncNow();
+  assert.equal(hub.store.getConversationState('cdp-pending-old').enabled, false);
+  assert.equal(hub.getPendingNewConversationAccess(), true, '老对话不得消费 pending');
+  assert.equal(overlay.getState().stepcodeAccess.conversationId, 'cdp-pending-old');
+  assert.equal(overlay.getState().stepcodeAccess.enabled, false);
+});
+
+test('新建对话秒发跳转时 CDP 将预开启自动晋升到全新对话', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  const httpBridge = new HttpBridgeServer({ hub });
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/new';
+  const overlay = load();
+  const injector = new CdpCapsuleInjector({ hub, httpBridge });
+  connectCapsuleWindow(injector, context);
+  t.after(() => injector.dispose());
+  const shadow = byId('agy-stepcode-bridge-capsule').shadowRoot;
+
+  shadow.getElementById('cap-switch').click();
+  context.location.pathname = '/c/instant-new';
+  await injector._drainRpcQueues();
+
+  assert.equal(hub.store.getConversationState('instant-new').enabled, true);
+  assert.equal(hub.getPendingNewConversationAccess(), null);
+  assert.equal(overlay.getState().conversationStates['instant-new'].enabled, true);
+  assert.equal(shadow.getElementById('cap-switch').getAttribute('aria-checked'), 'true');
+  assert.doesNotMatch(shadow.getElementById('cap-label').textContent, /打开失败/);
+});
+
+test('新建对话无侧栏按钮时胶囊主体只显示短暂温和提示', async (t) => {
+  const { context, byId, load } = createCapsuleWindow();
+  context.location.pathname = '/new';
+  const overlay = load();
+  t.after(() => overlay.dispose());
+  const shadow = byId('agy-stepcode-bridge-capsule').shadowRoot;
+  shadow.getElementById('cap-btn').click();
+  assert.match(shadow.getElementById('cap-label').textContent, /发消息后可开面板/);
+  assert.doesNotMatch(shadow.getElementById('cap-label').textContent, /打开失败/);
+  assert.match(shadow.getElementById('cap-btn').getAttribute('title'), /发送首条消息后可打开右侧 StepCode Bridge 面板/);
+  await delay(2900);
+  assert.doesNotMatch(shadow.getElementById('cap-label').textContent, /发消息后可开面板|打开失败/);
+});
+
 test('胶囊闲置与运行态展示智选、上限和实际档位', (t) => {
   const { context, byId, load } = createCapsuleWindow();
   context.location.pathname = '/c/current';
@@ -1943,6 +2136,40 @@ test('侧栏顶栏显示三个标签与刷新，闪电显示连接结果，主�
   await until(() => document.documentElement.getAttribute('data-cb-theme') === 'dark');
   assert.equal(document.documentElement.getAttribute('data-cb-theme-pref'), 'dark');
   assert.deepEqual(posts.at(-1), { path: '/api/settings', body: { settings: { uiTheme: 'dark' } } });
+});
+
+test('右侧面板无对话 ID 时可预开启和取消新建对话 StepCode', async (t) => {
+  const { hub } = createAutoSelectionHub(t);
+  hub.warmMetadata = async () => ({});
+  const httpBridge = new HttpBridgeServer({ hub });
+  const panelState = await hub.getState({ view: 'monitor' });
+  const posts = [];
+  const { getElementById } = createSidecarWindow(null, async (path, { method, body } = {}) => {
+    if (method === 'POST') {
+      const payload = JSON.parse(body);
+      posts.push({ path, body: payload });
+      const result = await httpBridge.dispatchApi(method, path, {}, payload);
+      Object.assign(panelState, result);
+      return Response.json(result);
+    }
+    return Response.json(panelState);
+  });
+
+  await until(() => getElementById('btn-toggle-stepcode'));
+  assert.equal(getElementById('btn-toggle-stepcode').disabled, false);
+  assert.match(getElementById('access-banner').innerHTML, /新建对话（发送后生效）/);
+  assert.equal(getElementById('btn-toggle-stepcode').getAttribute('aria-checked'), 'false');
+  getElementById('btn-toggle-stepcode').click();
+  await until(() => getElementById('btn-toggle-stepcode')?.getAttribute('aria-checked') === 'true');
+  assert.deepEqual(posts[0], { path: '/api/access', body: { pendingNewConversation: true, enabled: true } });
+  assert.equal(hub.getPendingNewConversationAccess(), true);
+  assert.match(getElementById('toast-box').textContent, /已为新建对话预开启 StepCode，发送首条消息后生效/);
+
+  getElementById('btn-toggle-stepcode').click();
+  await until(() => getElementById('btn-toggle-stepcode')?.getAttribute('aria-checked') === 'false');
+  assert.deepEqual(posts[1], { path: '/api/access', body: { pendingNewConversation: true, enabled: false } });
+  assert.equal(hub.getPendingNewConversationAccess(), null);
+  assert.match(getElementById('toast-box').textContent, /已取消新建对话的 StepCode 预开启/);
 });
 
 test('右侧面板展示实时、均速、峰值与历史速度', async () => {

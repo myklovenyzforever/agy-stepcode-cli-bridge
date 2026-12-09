@@ -670,7 +670,12 @@ function switchTab(tab) {
 }
 
 function currentAccess(cid) {
-  if (cid && state.stepcodeAccess?.conversationId === cid) return state.stepcodeAccess.enabled;
+  if (!cid) {
+    return state.pendingNewConversationAccess
+      ?? (state.stepcodeAccess?.conversationId == null ? state.stepcodeAccess?.enabled : undefined)
+      ?? state.settings?.defaultStepCodeEnabled;
+  }
+  if (state.stepcodeAccess?.conversationId === cid) return state.stepcodeAccess.enabled;
   return state.conversationStates?.[cid]?.enabled ?? state.settings?.defaultStepCodeEnabled;
 }
 
@@ -692,10 +697,10 @@ function applyConfigResponse(res, cid) {
       res.conversationState.updatedAt < state.conversationState.updatedAt) return false;
   const previousProvider = currentQuotaProvider();
   currentPoll = null; // Discard snapshots started before the write was acknowledged.
-  for (const key of ['settings', 'conversationStates', 'conversationState', 'stepcodeAccess', 'effectiveDefaults', 'configDefaults']) {
+  for (const key of ['settings', 'conversationStates', 'conversationState', 'stepcodeAccess', 'pendingNewConversationAccess', 'effectiveDefaults', 'configDefaults']) {
     if (res[key] !== undefined) state[key] = res[key];
   }
-  if (res.settings !== undefined) updateAccessBanner();
+  if (res.settings !== undefined || res.stepcodeAccess !== undefined || res.pendingNewConversationAccess !== undefined) updateAccessBanner();
   const provider = currentQuotaProvider();
   if (previousProvider && provider && previousProvider !== provider) {
     state.quota = { available: false, pending: true, provider };
@@ -712,7 +717,7 @@ function updateAccessBanner() {
   const el = document.getElementById('access-banner');
   if (!el) return;
   const cid = getCurrentConvId();
-  const isOn = Boolean(cid && currentAccess(cid));
+  const isOn = Boolean(currentAccess(cid));
   const capsuleVisible = isCapsuleVisible();
   const sig = `${isOn ? '1' : '0'}|${cid}|${capsuleVisible ? '1' : '0'}`;
   if (sig === lastAccessSig && el.firstChild) return;
@@ -721,12 +726,12 @@ function updateAccessBanner() {
   el.innerHTML = `
     <div class="access-context">
       <span class="access-dot" aria-hidden="true"></span>
-      <span>当前对话调用</span>
-      ${cid ? `<code>#${esc(cid.slice(0, 8))}</code>` : '<span class="muted">等待对话标识</span>'}
+      <span>${cid ? '当前对话调用' : '新建对话（发送后生效）'}</span>
+      ${cid ? `<code>#${esc(cid.slice(0, 8))}</code>` : ''}
     </div>
     <div class="access-actions">
       <button type="button" class="btn btn-ghost" id="btn-toggle-capsule" title="${capsuleVisible ? '隐藏当前对话的悬浮胶囊（其他对话不受影响）' : '恢复显示当前对话的悬浮胶囊'}">${capsuleVisible ? '隐藏胶囊' : '显示胶囊'}</button>
-      <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" role="switch" aria-checked="${isOn}" ${cid ? '' : 'disabled'}>${isOn ? '已开启' : '已关闭'}</button>
+      <button type="button" class="switch-btn ${isOn ? 'is-on' : 'is-off'}" id="btn-toggle-stepcode" role="switch" aria-checked="${isOn}">${isOn ? '已开启' : '已关闭'}</button>
     </div>
   `;
   document.getElementById('btn-toggle-capsule')?.addEventListener('click', async () => {
@@ -752,14 +757,17 @@ function updateAccessBanner() {
   });
   document.getElementById('btn-toggle-stepcode')?.addEventListener('click', async () => {
     const target = getCurrentConvId();
-    if (!target) return;
     const nextEnabled = !currentAccess(target);
     try {
-      const res = await updateAccessApi({ conversationId: target, enabled: nextEnabled });
+      const res = await updateAccessApi(target
+        ? { conversationId: target, enabled: nextEnabled }
+        : { pendingNewConversation: true, enabled: nextEnabled });
       if (!applyConfigResponse(res, target)) return;
       updateAccessBanner();
       updateTopSub();
-      showToast(nextEnabled ? '当前对话已允许调用 StepCode' : '已关闭：当前对话已禁止调用 StepCode');
+      showToast(target
+        ? nextEnabled ? '当前对话已允许调用 StepCode' : '已关闭：当前对话已禁止调用 StepCode'
+        : nextEnabled ? '已为新建对话预开启 StepCode，发送首条消息后生效' : '已取消新建对话的 StepCode 预开启');
     } catch (err) {
       showToast(`开关切换失败: ${err.message}`);
     }
