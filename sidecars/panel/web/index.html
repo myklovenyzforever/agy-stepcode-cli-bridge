@@ -11,17 +11,25 @@
 <body>
   <header class="topbar">
     <img src="/logo.svg" width="20" height="20" alt="">
+    <div class="topbar-actions" role="group" aria-label="面板操作">
+      <button id="test-connection" type="button" class="topbar-action" title="测试连接" aria-label="测试连接">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 3 2 2m4 6 2 2M3 5l2-2 2 2-2 2-2-2Zm6 6 2-2 2 2-2 2-2-2ZM5 9l6-4M7 11l4-6"/></svg>
+        <span class="topbar-action-label">测试</span>
+      </button>
+      <button id="toggle-capsule" type="button" class="topbar-action" title="隐藏当前对话胶囊" aria-label="隐藏当前对话胶囊" aria-pressed="true" disabled>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="4.75" width="12.5" height="6.5" rx="3.25"/><path d="M5.25 8h5.5"/></svg>
+        <span class="topbar-action-label">胶囊</span>
+      </button>
+      <button id="quick-diagnostics" type="button" class="topbar-action" title="本地诊断" aria-label="本地诊断">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 8h2.5l1.5-4 3 8 1.5-4h4"/></svg>
+        <span class="topbar-action-label">诊断</span>
+      </button>
+    </div>
     <h1 id="conversation-title">StepCode Bridge</h1>
     <button id="access" type="button" role="switch" aria-label="当前对话 StepCode" aria-checked="false" disabled>
       <span class="switch-track" aria-hidden="true"></span><span id="access-label">OFF</span>
     </button>
     <button id="cancel-arm" type="button" class="quiet" hidden>取消</button>
-    <button id="more" type="button" class="quiet" popovertarget="more-actions" aria-controls="more-actions">更多 ▾</button>
-    <div popover="auto" id="more-actions" class="popover">
-      <button type="button" id="test-connection">测试连接</button>
-      <button type="button" id="toggle-capsule" disabled>隐藏当前对话胶囊</button>
-      <button type="button" id="quick-diagnostics">本地诊断</button>
-    </div>
   </header>
   <nav role="tablist" aria-label="StepCode 面板" class="tabs">
     <button type="button" role="tab" id="tab-workbench" aria-controls="workbench" aria-selected="true" tabindex="0">工作台</button>
@@ -34,6 +42,14 @@
     <section role="tabpanel" id="history" aria-labelledby="tab-history" tabindex="0" hidden></section>
     <section role="tabpanel" id="settings" aria-labelledby="tab-settings" tabindex="0" hidden></section>
   </main>
+  <div class="scroll-fab-group" aria-label="滚动导航">
+    <button type="button" class="scroll-fab" id="btn-scroll-top" hidden aria-label="回到顶部" title="回到顶部">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3m-5 5 5-5 5 5"/></svg>
+    </button>
+    <button type="button" class="scroll-fab" id="btn-scroll-bottom" hidden aria-label="滑到底部" title="滑到底部">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10m-5-5 5 5 5-5"/></svg>
+    </button>
+  </div>
   <div id="toast" class="toast" hidden>
     <span role="status" id="toast-message"></span>
     <button type="button" id="undo" hidden>撤销</button>

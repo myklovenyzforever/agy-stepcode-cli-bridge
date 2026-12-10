@@ -160,7 +160,7 @@ process.on('SIGTERM', () => void shutdown(0));
 
 await httpBridge.start();
 function publishLease() { writeJsonAtomicSync(paths.leaseFile, {
-  ...identity, version: '2.0.1', draining: hub.draining, activeJobs: hub.runner.jobs.size, drainDeadline: hub.drainDeadline,
+  ...identity, version: '2.1.0', draining: hub.draining, activeJobs: hub.runner.jobs.size, drainDeadline: hub.drainDeadline,
   port: httpBridge.port,
   token: httpBridge.token,
   url: httpBridge.baseUrl,

@@ -319,3 +319,21 @@ test('a custom worker receives only its bound account and credential files stay 
   assert.ok(launches.length && launches.every(event => event.hasGlobalKey === false));
 });
 
+test('private .env variants stay blocked, PrivacyFilter keeps schema keys intact, and capsule quota respects settings', async t => {
+  const { hub, work } = createHub(t);
+  const scope = { conversationId: 'sec-env', cwd: work };
+  hub.setConversationAccess({ ...scope, workspacePath: work, enabled: true });
+  for (const name of ['.env', '.env.local', '.env.production.local']) {
+    const file = join(work, name);
+    writeFileSync(file, 'SECRET=123\n');
+    await assert.rejects(hub.readFileSlice({ ...scope, path: name }), { errorCode: 'PRIVATE_FILE' });
+  }
+  hub.privacy.remember('model');
+  const cleaned = hub.privacy.clean({ model: 'step-5', note: 'my model value' });
+  assert.equal(Object.hasOwn(cleaned, 'model'), true);
+  assert.equal(cleaned.note, 'my •••• value');
+  hub.store.updateSettings({ providerCostUrls: { stepfun: 'https://example.invalid/cost' } });
+  const snap = hub.getCapsuleSnapshot(scope);
+  assert.notEqual(snap.quota.quotaStatus, 'no_cost_endpoint');
+});
+

@@ -183,6 +183,25 @@ test('capsule DOM uses the source logo, slot budget, local clock, quota escalati
   } finally { await f.close(); }
 });
 
+test('titlebar shrink-0 wrapper cannot ratchet the capsule into a sliver', async t => {
+  const f = await hostFixture(t), page = f.host.add('titlebar-shrink', '/c/current', { titlebar: true });
+  try {
+    await f.injector.syncNow();
+    assert.ok(page.shadow, f.host.errors.join('\n'));
+    const host = page.document.getElementById('agy-stepcode-bridge-capsule');
+    assert.equal(host.parentElement, page.group);
+    assert.equal(host.style.flex, '0 0 auto');
+    for (let i = 0; i < 6; i++) {
+      page.group.width = i % 2 ? 12 : 24;
+      page.overlay.updateState({ ...page.overlay.getState() });
+      const box = host.getBoundingClientRect(), maxWidth = Number.parseFloat(host.style.maxWidth);
+      assert.ok(box.width >= 112, 'capsule width collapsed to ' + box.width + 'px on layout ' + i);
+      assert.ok(maxWidth >= 112, 'maxWidth collapsed to ' + maxWidth + 'px on layout ' + i);
+      assert.ok(host.nextElementSibling === page.peer, 'capsule must stay before the window controls');
+    }
+  } finally { await f.close(); }
+});
+
 test('two blank capsule windows can pre-arm independently, hide and undo locally, then claim the first new CID', async t => {
   const f = await hostFixture(t);
   const left = f.host.add('left'), right = f.host.add('right');

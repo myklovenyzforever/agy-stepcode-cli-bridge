@@ -89,9 +89,23 @@ test('Node-side contrast and tab/panel contracts also run without an installed b
   assert.equal(tabs.length, 3);
   assert.equal(tabs.filter(t => t.tabindex === '0' && t['aria-selected'] === 'true').length, 1);
   for (const tab of tabs) assert.ok(tags.some(p => p.role === 'tabpanel' && p.id === tab['aria-controls'] && p['aria-labelledby'] === tab.id));
+  const topbar = html.match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
+  assert.ok(!topbar.includes('id="more"') && !topbar.includes('id="more-actions"'), 'topbar must not contain the old more menu');
+  const actionIds = ['test-connection', 'toggle-capsule', 'quick-diagnostics'];
+  const positions = ['<img src="/logo.svg"', '<div class="topbar-actions"', '<h1 id="conversation-title"', '<button id="access"', '<button id="cancel-arm"']
+    .map(token => topbar.indexOf(token));
+  assert.ok(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])), 'topbar controls are out of order');
+  for (const id of actionIds) {
+    const tag = topbar.match(new RegExp('<button id="' + id + '"[^>]*>'))[0];
+    assert.ok(tag.includes('type="button"') && tag.includes('title="') && tag.includes('aria-label="'), id + ' accessible button contract');
+    assert.ok(topbar.includes('id="' + id + '"'));
+  }
+  assert.ok(topbar.match(/id="toggle-capsule"[^>]*aria-pressed="true"/), 'capsule toggle must expose its visible state');
+  assert.ok(!read(web + 'app.js').includes('more-actions'), 'app.js still references the removed popover');
+  assert.ok(css.includes('.scroll-fab-group') && css.includes('--toast-height') && css.includes('.scroll-fab:hover'), 'scroll arrow styles are incomplete');
 });
 
-test('system headless browser exercises the live Sidecar and the capsule at measured widths', { timeout: 35000 }, async t => {
+test('system headless browser exercises the live Sidecar and the capsule at measured widths', { timeout: 60000 }, async t => {
   const exe = systemBrowser();
   if (!exe) return t.skip('System Chrome/Edge/Chromium is unavailable');
   const costs = await listen((req, res) => {
@@ -111,6 +125,8 @@ test('system headless browser exercises the live Sidecar and the capsule at meas
   });
   const scope = { conversationId: 'pane', cwd: work };
   hub.setConversationAccess({ ...scope, enabled: true, workspacePath: work });
+  hub.store.updateConversationState('pane', { title: '当前测试对话', workspacePath: work, workspaceName: 'TestWork' });
+  hub.store.updateConversationState('other-chat', { title: '另一个历史对话', workspacePath: work, workspaceName: 'OtherWork' });
   const threadId = 'history-thread', sessionFile = join(home, 'history-thread.jsonl');
   const messages = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: 'message ' + i + '\n\n```js\n  value\n```' }));
   write(sessionFile, { id: threadId, file: sessionFile, messages });
@@ -120,13 +136,19 @@ test('system headless browser exercises the live Sidecar and the capsule at meas
     hub.store.createJob({ ...scope, threadId, jobId, prompt: '历史记录 ' + i, model: 'step-5' });
     hub.store.finishJob(jobId, { status: 'completed', responseText: 'done' });
   }
+  hub.setConversationAccess({ conversationId: 'other-chat', enabled: true, workspacePath: work });
+  for (let i = 0; i < 3; i++) {
+    const jobId = 'other-history-' + i;
+    hub.store.createJob({ conversationId: 'other-chat', cwd: work, jobId, prompt: '跨对话记录 ' + i, model: 'step-5' });
+    hub.store.finishJob(jobId, { status: i === 0 ? 'failed' : 'completed', responseText: 'other done' });
+  }
   const start = prompt => hub.startAndWaitJob({ ...scope, prompt, mode: 'review', waitSec: 0 });
   const { jobId: a } = await start('Task A [hold] [keep-running]');
   await until(() => hub.runner.jobs.get(a)?.accepted && hub.store.getActiveJob(a)?.steps.some(s => s.status === 'done' && s.kind === 'tool'), 'first running task');
   const { jobId: b } = await start('Task B [wait-for-start] [hold] [keep-running]');
   const markdown = ['# Result', '**strong** and *emphasis*', '', '<script type="text/plain">inert marker</script>',
     '[unsafe](javascript:void) [allowed](https://example.invalid/)', '', '- item', '', '| key | value |', '| --- | --- |', '| A | B |',
-    '', '```js', '  sample()', '```'].join('\n');
+    '', '```js', '  sample()', '```', '', ...Array.from({ length: 14 }, (_, i) => '长回复段落 ' + (i + 1) + '：用于验证顶部和底部快捷箭头滚动控制。')].join('\n');
   const patch = ['diff --git a/file b/file', '--- a/file', '+++ b/file', '@@ -1 +1 @@', '-old', '+' + 'long'.repeat(120),
     '@@ -9 +9 @@', '-second', '+replacement', ''].join('\r\n');
   hub.store.setReply(a, markdown);
@@ -160,6 +182,11 @@ test('system headless browser exercises the live Sidecar and the capsule at meas
     const url = new URL(path, 'http://127.0.0.1'), query = Object.fromEntries(url.searchParams);
     if (url.pathname === '/api/state' && snapshotGate) await snapshotGate;
     if (url.pathname === '/api/steer' && body.steer === 'end before delivery') await hub.waitJob(body.jobId, { ...scope, cancel: true, waitSec: 3 });
+    if (url.pathname === '/api/test-connection') {
+      const value = { ok: true, message: '连接正常' };
+      calls.push({ path: url.pathname, query, body, hasHistory: false });
+      return value;
+    }
     const value = await api.dispatchApi(method, url.pathname, query, body);
     calls.push({ path: url.pathname, query, body, unchanged: value.unchanged, deliveryState: value.deliveryState,
       revision: value.revision, undoPayload: value.undoPayload, hasHistory: 'history' in value });

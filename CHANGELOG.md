@@ -2,6 +2,19 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.1.0] - 2026-12-10
+
+### 界面、交互与悬浮胶囊升级
+- **悬浮胶囊防挤压修复**：修复顶栏 `@container/titlebar` 紧缩容器（`div.shrink-0`）中 `slotWidth()` 反算 `maxWidth` 导致胶囊被越缩越窄裁成细条的死循环，`capsuleHost` 锁定 `flex: 0 0 auto` 并向上读取真实顶栏剩余宽度。
+- **关键步骤小图标与时间线导轨**：对标 CodexBridge，为关键步骤区新增左侧时间线细线与圆点导轨，按步骤类型（连接、会话、开始、思考、命令、文件编辑、搜索、网络、计划、纠偏、说明、工具）展示 13×13 单色 SVG 小图标与命令/改动状态徽章。
+- **工作台顺序调整与顶栏三键直达**：工作台改为「模型与权限配置在上方（默认展开），当前任务与回复记录在下方」；移除顶栏「更多 ▾」下拉菜单，将「测试连接」「显隐当前对话胶囊」「本地诊断」做成 3 个独立按键排成一行紧跟 Logo 右侧（360–460 px 零溢出）。
+- **纯箭头到顶/到底按钮与按对话分组历史**：右下角新增纯箭头「回到顶部 ↑ / 滑到底部 ↓」悬浮按钮（同时支持整页与长回复滚动并自动避让 Toast）；历史页默认按对话分组折叠展示（当前对话置顶展开，支持切换全部对话/仅当前对话）；「由 Gemini 智能选择」相关界面文案统一精炼为「按需分配」。
+
+### 后端安全与可靠性加固
+- **修复长任务 8MB 日志写满导致最终回复被截丢（P0）**：当中间步骤/思考日志耗尽单任务 8MB 归档额度时，完整保留最终 `responseText`（最高 512KB）不再截断为 500 字预览。
+- **Git 快照防 Hook 执行（P0）与 `.env` 全变体拦截（P1）**：Git 差异命令统一附加 `-c core.fsmonitor=false`，私有文件拦截与 Git 排除同步覆盖 `.env`、`.env.local` 及 `.env.*`。
+- **多项边界修复**：修复 `maxAutoReasoningEffort` 无兼容档位时超限回退、修复 `getCapsuleSnapshot` 漏传 `settings` 导致自定义费用端点误判、修复 `CDPInjector.boundFile` 在宿主重启换端口文件后不自动重扫、修复 `stepcode_models(compact:true, forceRefresh:true)` 不刷新额度、修复 `PrivacyFilter` 误改 JSON 对象字段名、给模型与额度远程响应增加 4MB 体积上限、给同步原子写补齐 Windows 短暂锁重试与文件切片打开前 `stat()` 校验。
+
 ## [2.0.1] - 2026-12-10
 
 - **修复右侧面板在 Antigravity 内嵌容器中白屏且点击无响应的问题**：`sidecars/panel/routes.mjs` 将 5 个前端模块与 `app.js` 按拓扑顺序实时拼装为单一经典脚本 `/app.js`，`index.html` 改为普通 `<script src="/app.js">`（移除 `<script type="module">` 与浏览器端 `/modules/*` 相对导入），彻底避免宿主 `SafeContentFrame` / 代理 iframe 拦截 ES 模块 CORS 或相对路径解析。

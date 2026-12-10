@@ -239,20 +239,20 @@
     [hidden] { display: none !important; }
     #root { --ink:#ececef; --muted:#abadb6; --line:#ffffff25; --surface:#28282d; --pill:rgba(255, 255, 255, 0.05);
       --hover:#ffffff16; --cb-on-bg:#10b98128; --on:#7ce6ba; --warn:#fbd074; --err:#ffa4b3; --focus:#aab1ff;
-      display:flex; max-width:100%; min-width:0; color:var(--ink); color-scheme:dark; }
+      display:flex; max-width:100%; min-width:104px; color:var(--ink); color-scheme:dark; }
     #root.theme-light { --ink:#24252a; --muted:#5e6069; --line:#15162224; --surface:#fff; --pill:rgba(15, 23, 42, 0.035);
       --hover:#1111220e; --cb-on-bg:#05966920; --on:#047857; --warn:#965300; --err:#b01437; --focus:#545ad1; color-scheme:light; }
     button { margin:0; border:0; padding:0; font:inherit; line-height:1; color:inherit; cursor:pointer;
       background:transparent; -webkit-app-region:no-drag; }
     button:focus-visible { outline:2px solid var(--focus, currentColor); outline-offset:-2px; }
     button:disabled { cursor:wait; opacity:.65; }
-    .pill-wrap { height:24px; max-width:100%; display:inline-flex; align-items:center; border:1px solid var(--line);
+    .pill-wrap { height:24px; max-width:100%; min-width:0; display:inline-flex; flex:0 0 auto; align-items:center; border:1px solid var(--line);
       border-radius:20px; overflow:hidden; background:var(--pill); white-space:nowrap; }
     .running { border-color:var(--focus); }
     .failed { border-color:var(--err); }
     .pill-wrap > button { height:100%; display:inline-flex; align-items:center; justify-content:center; }
     .pill-wrap > button:hover, .item:hover, .item:focus { background:var(--hover); }
-    .pill-switch { gap:3px; padding:0 8px; color:var(--muted); border-right:1px solid var(--line); font-size:11px; }
+    .pill-switch { flex:none; gap:3px; padding:0 8px; color:var(--muted); border-right:1px solid var(--line); font-size:11px; }
     .pill-switch.is-on { background:var(--cb-on-bg); color:var(--on); }
     .dot { width:7px; height:7px; border:1px solid currentColor; border-radius:50%; flex:none; }
     .is-on .dot { background:currentColor; }
@@ -263,7 +263,7 @@
     #cap-clock { font-variant-numeric:tabular-nums; flex:none; color:var(--muted); }
     #cap-quota { color:var(--warn); font-size:11px; }
     #cap-quota.error { color:var(--err); }
-    #cap-menu-button { color:var(--muted); border-left:1px solid var(--line); padding:0 7px; }
+    #cap-menu-button { flex:none; color:var(--muted); border-left:1px solid var(--line); padding:0 7px; }
     #root[data-density="compact"] #cap-btn { padding:0 5px; gap:4px; }
     #root[data-density="tight"] #cap-btn { padding:0 3px; gap:3px; }
     #root[data-density="tight"] #cap-switch-text { display:none; }
@@ -458,12 +458,12 @@
     return 'fixed';
   }
 
-  // Budget each nested row from its real content box. Carry the space used
-  // inside the slot up to the toolbar so a shrink-to-fit slot cannot count a
-  // neighbouring capsule, a titlebar control or a composer button twice.
+  // Budget each nested row from its real content box. Shrink-to-fit wrappers
+  // describe their current contents, not the space available to those contents;
+  // using their width as a cap makes ResizeObserver ratchet the capsule smaller.
   function slotWidth(nodes) {
-    let room = Math.max(0, window.innerWidth - 16), innerUsed = 0, branch = capsuleHost;
-    for (let depth = 0; depth < 3; depth++) {
+    let room = Math.max(0, window.innerWidth - 16), innerUsed = 0, branch = capsuleHost, stableWidth = Infinity;
+    for (let depth = 0; depth < 5; depth++) {
       const row = branch.parentElement;
       if (!row || row === document.body) break;
       nodes.add(row);
@@ -478,11 +478,18 @@
         const os = style(other);
         used += r.width + px(os.marginLeft) + px(os.marginRight) + px(css.columnGap);
       }
-      if (box.width > 0) room = Math.min(room, box.width - used - innerUsed);
+      const stable = row.matches?.('[class*="@container/titlebar"], [data-testid="title-menu-bar"], header');
+      const shrinkToFit = !stable && (row.classList?.contains('shrink-0') || css.display === 'inline-flex'
+        || css.width === 'max-content' || css.width === 'fit-content');
+      if (!shrinkToFit && box.width > 0) {
+        room = Math.min(room, box.width - used - innerUsed);
+        if (stable) stableWidth = box.width;
+      }
       innerUsed += used;
       branch = row;
     }
-    return Math.max(0, Math.floor(room));
+    if (room < 88 && stableWidth >= 220 && window.innerWidth >= 240) room = Math.min(144, window.innerWidth - 16);
+    return Math.max(112, Math.floor(room));
   }
 
   function layout() {
@@ -497,8 +504,8 @@
     if (capsuleHost.dataset.dock !== mode) {
       capsuleHost.dataset.dock = mode;
       Object.assign(hostStyle, { position:fixed ? 'fixed' : 'relative', top:fixed ? '4px' : '', left:'',
-        height:'24px', width:'max-content', display:'inline-flex', alignSelf:'center', alignItems:'center', minWidth:'0',
-        flex:'0 1 auto', zIndex:'2147482000', webkitAppRegion:'no-drag' });
+        height:'24px', width:'max-content', display:'inline-flex', alignSelf:'center', alignItems:'center', minWidth:'112px',
+        flex:'0 0 auto', zIndex:'2147482000', webkitAppRegion:'no-drag' });
     }
     const nodes = new Set([capsuleHost]);
     const parent = capsuleHost.parentElement;
@@ -635,7 +642,7 @@
     const eff = state.effectiveDefaults || {};
     const model = job?.model || eff.model || 'StepCode';
     const autoModel = !active && (eff.agentAutoModel || model === '__agent_auto__');
-    const effort = !active && eff.agentAutoReasoningEffort ? '智选 ≤ ' + (eff.maxAutoReasoningEffort || 'max') : job?.reasoningEffort || eff.reasoningEffort || '默认';
+    const effort = !active && eff.agentAutoReasoningEffort ? '按需 ≤ ' + (eff.maxAutoReasoningEffort || 'max') : job?.reasoningEffort || eff.reasoningEffort || '默认';
     const phase = phaseNames[job?.phase] || job?.phase || '执行中';
     const armed = !cid && (accessEdit ?? Boolean(state.pendingToken));
     const on = cid ? accessEdit ?? Boolean(state.stepcodeAccess?.enabled) : armed;
@@ -654,7 +661,7 @@
     clearTimeout(failureTimer);
     if (recent) failureTimer = setTimeout(renderCapsule, 30_001 - failureAge);
     const label = openingSidebar ? '正在打开…' : failedSidebarOpenFor === cid ? '打开失败'
-      : sidebarHint?.cid === cid ? sidebarHint.text : active ? phase : autoModel ? '智选' : model.split('/').at(-1);
+      : sidebarHint?.cid === cid ? sidebarHint.text : active ? phase : autoModel ? '按需分配' : model.split('/').at(-1);
     text('cap-label', label);
     const button = el('cap-btn');
     button.title = [cid ? '打开右侧 StepCode Bridge 面板' : '发送首条消息后可打开右侧 StepCode Bridge 面板',
@@ -665,7 +672,7 @@
     el('cap-quota').className = quota.error ? 'error' : '';
     el('cap-quota').hidden = !quota.inline;
     el('cap-clock').hidden = !active;
-    text('menu-model', autoModel ? '智选' : model);
+    text('menu-model', autoModel ? '按需分配' : model);
     text('menu-effort', effort);
     text('menu-quota', quota.full);
     el('draft-row').hidden = Boolean(cid);
@@ -756,7 +763,7 @@
       delete window[GLOBAL_KEY];
     }
   }
-  const self = { instanceId, ownerId, version:cfg.version || '2.0.1', isOpen:() => menuOpen,
+  const self = { instanceId, ownerId, version:cfg.version || '2.1.0', isOpen:() => menuOpen,
     getState:() => state, updateState, deliverRpcResponses, dispose, destroy:dispose };
   window[GLOBAL_KEY] = self;
   listen(window, 'popstate', routeChanged);

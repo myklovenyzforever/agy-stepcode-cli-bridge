@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 // A main world with event targets, focusable shadow children and measured host rows.
 // Actual Chromium measures CSS boxes in the browser suite.
-export function capsuleWindow(address) {
+export function capsuleWindow(address, { titlebar = false } = {}) {
   const location = new URL(address);
   class Node extends EventTarget {
     constructor() {
@@ -14,6 +14,12 @@ export function capsuleWindow(address) {
       this.dataset = {};
       this.hidden = false;
       this.textContent = '';
+      this.className = '';
+      this.classList = {
+        contains: token => this.className.split(/\s+/).includes(token),
+        add: token => { if (!this.classList.contains(token)) this.className = [this.className, token].filter(Boolean).join(' '); },
+        remove: token => { this.className = this.className.split(/\s+/).filter(value => value && value !== token).join(' '); },
+      };
       this.width = 120;
     }
     get isConnected() { return this === body || Boolean(this.parentElement?.isConnected); }
@@ -51,8 +57,23 @@ export function capsuleWindow(address) {
       }
       return null;
     }
-    querySelector(selector) { return selector.startsWith('#') ? this.getElementById(selector.slice(1)) : null; }
+    querySelector(selector) {
+      if (selector.startsWith('#')) return this.getElementById(selector.slice(1));
+      if (selector.includes('div.shrink-0')) return this.children.find(child => child.classList.contains('shrink-0')) || null;
+      return null;
+    }
     querySelectorAll() { return []; }
+    matches(selector) {
+      return String(selector).split(',').some(part => {
+        const value = part.trim();
+        if (value.includes('[class*="@container/titlebar"]')) return this.className.includes('@container/titlebar');
+        if (value.includes('[data-testid="title-menu-bar"]')) return this.attributes.get('data-testid') === 'title-menu-bar';
+        if (value === 'header') return this.tagName === 'HEADER';
+        if (value.startsWith('.')) return this.classList.contains(value.slice(1));
+        if (value.startsWith('#')) return this.id === value.slice(1);
+        return false;
+      });
+    }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     getBoundingClientRect() {
@@ -64,15 +85,38 @@ export function capsuleWindow(address) {
     focus() { if (this.parentElement) this.parentElement.activeElement = this; }
     key(key) { this.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })); }
   }
-  const body = new Node(), bar = body.appendChild(new Node());
-  bar.width = 500;
-  const peer = bar.appendChild(new Node());
+  const body = new Node();
+  let bar, title, group;
+  const peer = new Node();
   peer.id = 'agy-codex-bridge-capsule';
   peer.width = 100;
+  if (titlebar) {
+    title = body.appendChild(new Node());
+    title.className = '@container/titlebar';
+    title.setAttribute('data-testid', 'overview-panel-host');
+    title.width = 520;
+    const brand = title.appendChild(new Node());
+    brand.width = 180;
+    group = title.appendChild(new Node());
+    group.className = 'shrink-0';
+    group.width = 24;
+    group.appendChild(peer);
+  } else {
+    bar = body.appendChild(new Node());
+    bar.width = 500;
+    bar.appendChild(peer);
+  }
   const document = Object.assign(new EventTarget(), {
-    title: 'Fixture - Antigravity', body, createElement: () => new Node(),
+    title: 'Fixture - Antigravity', body,
+    createElement: tag => { const node = new Node(); node.tagName = String(tag).toUpperCase(); return node; },
     getElementById: id => body.getElementById(id),
-    querySelector: s => bar.isConnected && s.includes('title-menu-bar') ? bar : null, querySelectorAll: () => [],
+    querySelector: selector => {
+      if (selector.includes('@container/titlebar')) return title?.isConnected ? title : null;
+      if (selector.includes('overview-panel-host') && title) return title.isConnected ? title : null;
+      if (selector.includes('title-menu-bar')) return bar?.isConnected ? bar : null;
+      return selector.startsWith('#') ? body.getElementById(selector.slice(1)) : null;
+    },
+    querySelectorAll: () => [],
   });
   const intervals = new Map();
   const context = createContext(Object.assign(new EventTarget(), {
@@ -83,7 +127,7 @@ export function capsuleWindow(address) {
   }));
   // Use the same global object for the top window and for identifiers such as location.
   runInContext('globalThis.window = globalThis; globalThis.top = globalThis;', context);
-  return { context, document, bar, peer, location, intervals,
+  return { context, document, bar, title, group, peer, location, intervals,
     evaluate: expression => runInContext(expression, context, { timeout: 1000 }),
     get overlay() { return context.__AGYStepCodeBridgeOverlay; },
     get shadow() { return document.getElementById('agy-stepcode-bridge-capsule')?.shadowRoot; },

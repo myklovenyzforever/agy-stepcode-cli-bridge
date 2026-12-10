@@ -306,7 +306,7 @@ test('stdio MCP, Sidecar and authenticated daemon agree on v2, compact dispatch,
   git(f.work, 'init', '-q');
   const peer = attach();
   const version = (await peer.rpc('initialize', {})).serverInfo.version;
-  assert.equal(version, '2.0.1');
+  assert.equal(version, '2.1.0');
   for (const manifest of ['package.json', 'plugin.json']) assert.equal(json(join(PLUGIN_ROOT, manifest)).version, version);
   const tools = (await peer.rpc('tools/list', {})).tools;
   assert.deepEqual(tools.map(v => v.name).sort(), ['models', 'read_slice', 'run', 'sessions', 'ui', 'wait'].map(s => 'stepcode_' + s));

@@ -312,7 +312,7 @@ test('智能模式连接测试使用真实兜底模型并展示智选文案', as
   assert.equal(result.reasoningEffort, 'high');
   assert.equal(result.agentAutoModel, true);
   assert.equal(result.agentAutoReasoningEffort, true);
-  assert.match(result.message, /智能选模（兜底 step-5） \/ 智能调档（≤max）/);
+  assert.match(result.message, /按需分配（兜底 step-5） \/ 按需调档（≤max）/);
 });
 
 test('任务实时摘要、归档与历史保留智选来源和封顶信息', (t) => {
@@ -391,6 +391,45 @@ test('GET /api/history paginates tied dates without duplicates and intersects fi
     assert.equal((await history({ cursor: 'invalid' }, 400)).errorCode, 'INVALID_CURSOR');
     assert.equal((await history({ since: 'invalid' }, 400)).errorCode, 'INVALID_HISTORY_FILTER');
     assert.equal((await history({ conversationId: '', windowId: 'blank' })).totalCount, 0);
+  } finally { await api.stop(); }
+});
+
+test('GET /api/history groups all conversations, marks and orders the current group, and keeps scoped pages isolated', async t => {
+  const { hub, data, work } = createHub(t);
+  const api = new HttpBridgeServer({ hub });
+  await api.start();
+  try {
+    for (const [cid, title, workspaceName] of [['one', '当前对话', 'workspace-one'], ['two', '历史对话', 'workspace-two']]) {
+      hub.store.saveStateNow(cid, { title, workspaceName, workspacePath: join(work, workspaceName) });
+      const rows = Array.from({ length: cid === 'one' ? 2 : 3 }, (_, i) => ({ jobId: cid + i, conversationId: cid,
+        conversationTitle: title, cwd: join(work, workspaceName), model: 'm', status: 'completed',
+        finishedAt: cid === 'one' ? '2026-01-01T12:00:00Z' : '2026-01-02T12:00:00Z', promptPreview: title + ' ' + i }));
+      writeFileSync(getConversationStoragePaths(data, cid).historyFile, rows.map(row => JSON.stringify(row)).join('\n'));
+    }
+    const request = async (path, params) => {
+      const res = await fetch(api.baseUrl + path + '?' + new URLSearchParams(params), { headers: { 'X-Bridge-Token': api.token } });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    for (const flag of [{ historyScope: 'all' }, { allConversations: '1' }]) {
+      const page = await request('/api/history', { ...flag, conversationId: 'one', limit: 10 });
+      assert.equal(page.totalCount, 5);
+      assert.deepEqual(page.groups.map(group => group.conversationId), ['one', 'two']);
+      assert.deepEqual(page.groups.map(group => group.isCurrent), [true, false]);
+      assert.deepEqual(page.groups.map(group => group.count), [2, 3]);
+      assert.deepEqual(page.groups.map(group => group.conversationTitle), ['当前对话', '历史对话']);
+      assert.deepEqual(page.groups.map(group => group.workspaceName), ['workspace-one', 'workspace-two']);
+      assert.equal(page.groups[0].latestAt, '2026-01-01T12:00:00.000Z');
+      assert.equal(page.groups[1].latestAt, '2026-01-02T12:00:00.000Z');
+      assert.ok(page.groups.every(group => group.items.length === group.count));
+    }
+    const state = await request('/api/state', { view: 'history', historyScope: 'all', conversationId: 'one', historyLimit: 10 });
+    assert.deepEqual(state.conversationGroups.map(group => group.conversationId), ['one', 'two']);
+    assert.equal(state.history.length, 5);
+    const scoped = await request('/api/history', { conversationId: 'one', limit: 1 });
+    assert.equal(scoped.totalCount, 2);
+    assert.ok(scoped.items.every(row => row.conversationId === 'one'));
+    assert.deepEqual(scoped.groups.map(group => group.conversationId), ['one']);
   } finally { await api.stop(); }
 });
 
@@ -563,4 +602,19 @@ for (const update of [updateProviderConfig, updateProviderConfigAsync]) {
     assert.equal((await hub.getModelsAndQuota({ compact: false })).diagnostics.configTransaction.errorCode, 'CONFIG_TRANSACTION_INCOMPLETE');
   });
 }
+
+test('final responseText is preserved intact even when intermediate logs exhaust the per-job log budget', async t => {
+  const { data } = createHub(t);
+  const store = new BridgeStore(data, undefined, { maxJobLogBytes: 1024, maxTotalLogBytes: 4096 });
+  store.createJob({ jobId: 'full-reply-job', conversationId: 'chat-a', prompt: 'long audit' });
+  for (let i = 0; i < 20; i++) store.appendStep('full-reply-job', 'tool', 'step ' + i, 'x'.repeat(120));
+  const finalReport = '完整最终审查报告：' + '段落结论。'.repeat(260) + '【结尾标记】';
+  store.finishJob('full-reply-job', { status: 'completed', responseText: finalReport });
+  const reloaded = new BridgeStore(data, undefined, { maxJobLogBytes: 1024, maxTotalLogBytes: 4096 });
+  const detail = reloaded.getJob('full-reply-job', { includeFullOutput: true });
+  assert.equal(detail.logTruncated, true);
+  assert.equal(detail.hasFullOutput, true);
+  assert.equal(detail.responseText, finalReport);
+  assert.ok(detail.responseText.endsWith('【结尾标记】'));
+});
 

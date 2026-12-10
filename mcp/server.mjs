@@ -7,7 +7,7 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '2.0.1',
+  version: '2.1.0',
 };
 
 const origin = { windowId: { type: 'string' }, draftId: { type: 'string' }, cwd: { type: 'string' } };
@@ -228,7 +228,7 @@ async function handleToolCall(name, args = {}) {
     case 'stepcode_models': {
       const qs = new URLSearchParams();
       for (const k of ['conversationId', 'windowId', 'draftId', 'pendingToken', 'cwd']) if (args[k] !== undefined) qs.set(k, String(args[k] ?? ''));
-      const compact = args.compact ?? !args.forceRefresh;
+      const compact = args.forceRefresh ? false : (args.compact ?? true);
       if (args.forceRefresh) qs.set('force', '1');
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
       return hubClient.callApi((compact ? '/api/capability' : '/api/models') + suffix, { method: 'GET', timeoutMs: 25_000 });

@@ -88,8 +88,8 @@ export async function debuggerHost() {
       send(s, { id, result });
     });
   });
-  function add(id, route = '/new') {
-    const page = capsuleWindow(http.url + route);
+  function add(id, route = '/new', fixture = {}) {
+    const page = capsuleWindow(http.url + route, fixture);
     Object.assign(page, { id, sessions: new Set() });
     pages.set(id, page);
     for (const s of watchers) send(s, { method: 'Target.targetCreated', params: { targetInfo: { type: 'page', targetId: id, url: page.location.href } } });

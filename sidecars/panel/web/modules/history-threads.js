@@ -7,14 +7,15 @@ const {
 
 const PAGE_SIZE = 25;
 const pages = new Map();
+const groupOpen = new Map();
 function pageFor(scope) {
   const key = scope.conversationId || scopeKey(scope);
-  if (!pages.has(key)) pages.set(key, { filters: { search: '', status: '', since: '', until: '', model: '' },
-    items: [], count: 0, cursor: null, hasMore: false, loaded: 0, stamp: null });
+  if (!pages.has(key)) pages.set(key, { filters: { search: '', status: '', since: '', until: '', model: '', scopeMode: 'all' },
+    items: [], groups: [], count: 0, cursor: null, hasMore: false, loaded: 0, stamp: null });
   return pages.get(key);
 }
 function params(filters) {
-  const bounds = { ...filters };
+  const { scopeMode, ...bounds } = { ...filters };
   if (filters.since) bounds.since = new Date(filters.since + 'T00:00:00').getTime();
   if (filters.until) bounds.until = new Date(filters.until + 'T23:59:59.999').getTime();
   return bounds;
@@ -37,6 +38,7 @@ function createHistory(root, ctx) {
   root.innerHTML = `<div class="card"><div class="section-head"><h2>调用记录</h2><span class="count muted"></span></div>
     <form class="history-filters stack"><label>搜索<input type="search" name="search" aria-describedby="search-scope"></label>
       <span class="muted" id="search-scope">搜索范围：预览、路径、Job/Thread ID</span>
+      <label>范围<select name="scopeMode"><option value="all">全部对话（按对话分组）</option><option value="current">仅当前对话</option></select></label>
       <label>任务状态<select name="status"></select></label>
       <details><summary>日期与模型</summary><div class="field-grid">
         <label>起始日期<input type="date" name="since"></label><label>截止日期<input type="date" name="until"></label>
@@ -53,7 +55,7 @@ function createHistory(root, ctx) {
         <button type="button" class="continue primary">继续此线程</button><button type="button" class="fork">创建分支 (Fork)</button>
         <details class="management"><summary>管理 ▾</summary><div class="actions">
           <button type="button" class="compact">压缩</button><button type="button" class="remove danger">移除</button></div></details></div>
-        <div class="confirm-remove notice warning" hidden><p>从当前对话的线程列表移除此线程？</p>
+        <div class="confirm-remove notice warning" hidden><p>从该对话的线程列表移除此线程？</p>
           <button type="button" class="confirm danger">确认移除</button><button type="button" class="keep">保留</button></div>
         <form class="continue-form stack" hidden><label>下一条指令<textarea name="prompt" rows="3" required></textarea></label>
           <button type="submit" class="primary">发送到此线程</button></form>
@@ -66,20 +68,68 @@ function createHistory(root, ctx) {
   setOptions(form.elements.status, [['', '全部状态'], ...Object.entries(statusLabels)], '');
   let currentPage, pageRequest, timer, wantedStamp, errorText = '', selected, previewRequest, listRequest, threadBusy = false, clearScope;
   const active = () => ctx.view === 'history' && !document.hidden;
+  function recordScope(record) {
+    return record?.conversationId ? { ...ctx.scope, conversationId: record.conversationId, draftId: null } : ctx.scope;
+  }
+  function recordAccessEnabled(record) {
+    return Boolean(record?.conversationId && record.conversationId !== ctx.scope.conversationId) || Boolean(ctx.state.stepcodeAccess?.enabled);
+  }
+  function groupedItems() {
+    const byId = new Map((currentPage.groups || []).map(group => [group.conversationId, { ...group, items: [] }]));
+    for (const row of currentPage.items) {
+      const cid = row.conversationId || '__unassigned__';
+      const group = byId.get(cid) || { conversationId: cid, conversationTitle: row.conversationTitle || '', items: [] };
+      group.items.push(row);
+      byId.set(cid, group);
+    }
+    const groups = [...byId.values()].filter(group => group.items.length);
+    const currentId = ctx.scope.conversationId;
+    for (const group of groups) {
+      group.isCurrent = Boolean(currentId && group.conversationId === currentId);
+      group.count ||= group.items.length;
+      group.latestAt ||= group.items.map(row => row.finishedAt || row.createdAt).filter(Boolean).sort().at(-1);
+    }
+    const hasCurrent = groups.some(group => group.isCurrent);
+    return groups.sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent) ||
+      (Date.parse(b.latestAt) || 0) - (Date.parse(a.latestAt) || 0))
+      .map((group, index) => ({ ...group, defaultOpen: hasCurrent ? group.isCurrent : index === 0 }));
+  }
+  function groupTitle(group) {
+    return group.conversationTitle || (group.conversationId === '__unassigned__' ? '未归属对话' : '#' + group.conversationId.slice(0, 8));
+  }
+  function createGroup(group) {
+    const node = el('details', 'conv-group');
+    node.dataset.key = group.conversationId;
+    node.innerHTML = `<summary class="conv-group-head"><span class="conv-group-title"><strong></strong><span class="badge conv-current" hidden>当前</span></span>
+      <span class="conv-group-meta muted"></span></summary><div class="conv-group-items"></div>`;
+    node.querySelector('summary').addEventListener('click', () => {
+      queueMicrotask(() => groupOpen.set(group.conversationId, node.open));
+    });
+    return node;
+  }
+  function updateGroup(node, group) {
+    node.dataset.conversationId = group.conversationId;
+    node.open = groupOpen.has(group.conversationId) ? groupOpen.get(group.conversationId) : group.defaultOpen;
+    setText(node.querySelector('.conv-group-title strong'), groupTitle(group));
+    node.querySelector('.conv-current').hidden = !group.isCurrent;
+    setText(node.querySelector('.conv-group-meta'), [group.workspaceName, group.count + ' 条', formatTime(group.latestAt)].filter(Boolean).join(' · '));
+    const groupRows = node.querySelector('.conv-group-items');
+    syncRows(groupRows, group.items, row => row.jobId, () => {
+      const row = button('', () => open(currentPage.items.find(item => item.jobId === row.dataset.key)), 'history-row');
+      row.append(el('strong'), el('span', 'muted'));
+      return row;
+    }, (row, item) => {
+      setText(row.firstChild, item.promptPreview || item.responsePreview || item.jobId);
+      setText(row.lastChild, [statusLabels[item.status] || item.status, item.model, formatTime(item.finishedAt || item.createdAt)].filter(Boolean).join(' · '));
+    });
+  }
   function paintPage() {
     if (!currentPage) return;
     const { items, count, loaded, hasMore } = currentPage;
     setText($('.count'), loaded ? '共 ' + count + ' 条' : '');
     setText($('.history-note'), errorText || (!loaded ? '正在读取…' : items.length ? '' : '没有符合条件的记录'));
     $('.history-note').hidden = Boolean(loaded && items.length && !errorText);
-    syncRows(rows, items, row => row.jobId, () => {
-      const node = button('', () => open(currentPage.items.find(row => row.jobId === node.dataset.key)), 'history-row');
-      node.append(el('strong'), el('span', 'muted'));
-      return node;
-    }, (node, row) => {
-      setText(node.firstChild, row.promptPreview || row.responsePreview || row.jobId);
-      setText(node.lastChild, [statusLabels[row.status] || row.status, row.model, formatTime(row.finishedAt || row.createdAt)].filter(Boolean).join(' · '));
-    });
+    syncRows(rows, groupedItems(), group => group.conversationId, createGroup, updateGroup);
     older.hidden = !hasMore;
     older.disabled = Boolean(pageRequest);
     $('[data-clear=conversation]').disabled = !ctx.scope.conversationId;
@@ -94,15 +144,17 @@ function createHistory(root, ctx) {
     try {
       // On a changed head, refresh the pages the reader has already loaded, keeping the cursor chain contiguous.
       const items = more ? [...page.items] : [], pagesToRead = more ? 1 : Math.max(1, page.loaded);
+      const groups = more ? new Map((page.groups || []).map(group => [group.conversationId, { ...group }])) : new Map();
       let cursor = more ? page.cursor : null, result, read = 0;
       do {
-        result = await get('/api/history', { ...scope, ...params(page.filters), limit: PAGE_SIZE, cursor }, controller.signal);
+        result = await get('/api/history', { ...scope, historyScope: page.filters.scopeMode, ...params(page.filters), limit: PAGE_SIZE, cursor }, controller.signal);
         if (pageRequest !== controller || scope !== ctx.scope || page !== currentPage || !active()) return;
         items.push(...(result.items || []));
+        for (const group of result.groups || []) groups.set(group.conversationId, { ...groups.get(group.conversationId), ...group });
         cursor = result.hasMore ? result.nextCursor : null;
         read++;
       } while (cursor && read < pagesToRead);
-      Object.assign(page, { items: [...new Map(items.map(row => [row.jobId, row])).values()], count: result.totalCount,
+      Object.assign(page, { items: [...new Map(items.map(row => [row.jobId, row])).values()], groups: [...groups.values()], count: result.totalCount,
         hasMore: Boolean(cursor), cursor, loaded: more ? page.loaded + read : read, stamp });
     } catch (error) {
       if (pageRequest === controller && active()) errorText = '读取历史失败。' + error.message;
@@ -119,7 +171,7 @@ function createHistory(root, ctx) {
     }
     if (JSON.stringify(filters) === JSON.stringify(currentPage.filters)) return;
     pageRequest?.abort(); pageRequest = null;
-    Object.assign(currentPage, { filters, items: [], loaded: 0, count: 0, cursor: null, hasMore: false, stamp: null });
+    Object.assign(currentPage, { filters, items: [], groups: [], loaded: 0, count: 0, cursor: null, hasMore: false, stamp: null });
     wantedStamp = null;
     paintPage();
     void ctx.refresh();
@@ -152,7 +204,7 @@ function createHistory(root, ctx) {
   }
   threads.ontoggle = () => { if (threads.open) void listThreads(); };
   function controls() {
-    const canAct = Boolean(selected?.threadId && ctx.state.stepcodeAccess?.enabled);
+    const canAct = Boolean(selected?.threadId && recordAccessEnabled(selected));
     for (const ctrl of drawer.querySelectorAll('.thread-actions button, .confirm-remove button, .continue-form button')) {
       ctrl.disabled = !canAct || threadBusy || Boolean(previewRequest);
     }
@@ -160,16 +212,16 @@ function createHistory(root, ctx) {
   async function readPreview(record) {
     previewRequest?.abort(); previewRequest = null;
     if (!record.threadId) return;
-    if (!ctx.state.stepcodeAccess?.enabled) {
-      setText(preview, '开启当前对话的 StepCode 后可预览消息。'); controls(); return;
+    if (!recordAccessEnabled(record)) {
+      setText(preview, '开启该对话的 StepCode 后可预览消息。'); controls(); return;
     }
-    const controller = new AbortController(), scope = ctx.scope;
+    const controller = new AbortController(), owner = ctx.scope, scope = recordScope(record);
     previewRequest = controller;
     setText(preview, '正在读取线程消息…');
     controls();
     try {
       const result = await post('/api/thread', { ...scope, action: 'preview', threadId: record.threadId, previewLimit: 5 }, controller.signal);
-      if (!controller.signal.aborted && selected === record && ctx.scope === scope) preview.replaceChildren(previewMessages(result.messages || []));
+      if (!controller.signal.aborted && selected === record && ctx.scope === owner) preview.replaceChildren(previewMessages(result.messages || []));
     } catch (error) {
       if (!controller.signal.aborted && selected === record) setText(preview, '读取线程失败。' + error.message);
     } finally { if (previewRequest === controller) { previewRequest = null; controls(); } }
@@ -199,29 +251,32 @@ function createHistory(root, ctx) {
   $('.continue').onclick = () => { composer.hidden = false; composer.elements.prompt.focus(); };
   composer.onsubmit = event => {
     event.preventDefault();
-    const prompt = composer.elements.prompt.value.trim(), scope = ctx.scope, record = selected;
+    const prompt = composer.elements.prompt.value.trim(), owner = ctx.scope, record = selected;
     if (!prompt || !record) return;
+    const scope = recordScope(record);
     ctx.run(composer.querySelector('button'), async () => {
       const result = await post('/api/run', { ...scope, threadId: record.threadId, prompt, waitSec: 0 });
-      if (ctx.scope !== scope || selected !== record) return;
-      close(); ctx.openJob(result.jobId);
+      if (ctx.scope !== owner || selected !== record) return;
+      close();
+      if (scope.conversationId === owner.conversationId) ctx.openJob(result.jobId);
+      else { ctx.toast('已在原对话继续线程：' + result.jobId); await ctx.refresh(); }
     });
   };
   async function manage(action) {
-    const record = selected, scope = ctx.scope;
-    if (!record || threadBusy || previewRequest || !ctx.isCurrent(scope)) return;
+    const record = selected, owner = ctx.scope, scope = recordScope(record);
+    if (!record || threadBusy || previewRequest || !ctx.isCurrent(owner)) return;
     threadBusy = true; controls();
     try {
       const result = await post('/api/thread', { ...scope, action, threadId: record.threadId });
-      if (scope !== ctx.scope || selected !== record) return;
+      if (owner !== ctx.scope || selected !== record) return;
       if (action === 'close') { close(); ctx.toast('已移除线程'); }
       if (action === 'fork') {
         if (!result.threadId) throw new Error('未返回分支 ID。');
-        open({ ...result.thread, threadId: result.threadId });
+        open({ ...result.thread, threadId: result.threadId, conversationId: scope.conversationId });
         ctx.toast('已创建分支');
       }
       if (action === 'compact') { $('.management').open = false; await readPreview(record); ctx.toast('线程已压缩'); }
-      if (threads.open) await listThreads();
+      if (threads.open && scope.conversationId === owner.conversationId) await listThreads();
     } catch (error) { if (selected === record) ctx.toast(error.message); }
     finally { if (selected === record) { threadBusy = false; controls(); } }
   }
@@ -249,7 +304,7 @@ function createHistory(root, ctx) {
   });
   return {
     open,
-    query: () => ({ historyLimit: 1, ...params(pageFor(ctx.scope).filters) }),
+    query: () => ({ historyLimit: 1, historyScope: pageFor(ctx.scope).filters.scopeMode, ...params(pageFor(ctx.scope).filters) }),
     update(state) {
       const page = pageFor(ctx.scope);
       if (currentPage !== page) {

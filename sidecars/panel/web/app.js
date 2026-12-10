@@ -45,17 +45,57 @@ function readScope() {
   return { conversationId, windowId, draftId };
 }
 
+function syncToastHeight() {
+  const toast = $('#toast');
+  document.documentElement.style.setProperty('--toast-height', toast.hidden ? '0px' : Math.ceil(toast.getBoundingClientRect().height) + 'px');
+}
 function toast(message, undo) {
   clearTimeout(toastTimer);
   setText($('#toast-message'), message);
   undoAction = undo;
   $('#undo').hidden = !undo;
   $('#toast').hidden = false;
+  syncToastHeight();
   function dismiss() {
     if ($('#toast').matches(':focus-within, :hover')) toastTimer = setTimeout(dismiss, 2000);
-    else { $('#toast').hidden = true; undoAction = null; }
+    else { $('#toast').hidden = true; undoAction = null; syncToastHeight(); }
   }
   toastTimer = setTimeout(dismiss, undo ? 12000 : 4500);
+}
+let scrollFrame, scrollResize, toastResize;
+const observedScrollNodes = new Set();
+function pageScroller() { return document.scrollingElement || document.documentElement; }
+function visibleReplyScrollers() {
+  const dialog = document.querySelector('dialog[open]');
+  return [...document.querySelectorAll('.reply-scroll')].filter(node => node.getClientRects().length && !node.closest('[hidden]') && (!dialog || dialog.contains(node)));
+}
+function updateScrollButtons() {
+  const top = $('#btn-scroll-top'), bottom = $('#btn-scroll-bottom');
+  if (!top || !bottom) return;
+  const page = pageScroller(), replies = visibleReplyScrollers();
+  const pageTop = page.scrollTop > 48, pageBottom = page.scrollHeight - page.clientHeight - page.scrollTop > 48;
+  top.hidden = !pageTop && replies.every(node => node.scrollTop <= 24);
+  bottom.hidden = !pageBottom && replies.every(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 24);
+}
+function observeScrollNodes() {
+  if (!scrollResize) return;
+  const replies = visibleReplyScrollers();
+  const nodes = new Set([document.body, document.querySelector('main'), ...replies,
+    ...replies.flatMap(node => [...node.querySelectorAll('.reply')])].filter(Boolean));
+  for (const node of observedScrollNodes) if (!nodes.has(node)) { scrollResize.unobserve(node); observedScrollNodes.delete(node); }
+  for (const node of nodes) if (!observedScrollNodes.has(node)) { scrollResize.observe(node); observedScrollNodes.add(node); }
+}
+function scheduleScrollUpdate() {
+  if (scrollFrame != null) return;
+  scrollFrame = requestAnimationFrame(() => { scrollFrame = null; observeScrollNodes(); updateScrollButtons(); });
+}
+function scrollAll(toBottom) {
+  const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  for (const node of [pageScroller(), ...visibleReplyScrollers()]) {
+    const top = toBottom ? node.scrollHeight : 0;
+    try { node.scrollTo({ top, behavior }); } catch { node.scrollTop = top; }
+  }
+  updateScrollButtons();
 }
 async function run(control, operation) {
   if (checkScope() || control.getAttribute('aria-busy') === 'true') return;
@@ -90,6 +130,19 @@ function capsule(control, visible, requestedScope) {
   return run(control, () => visibility(payload, scope));
 }
 $('#undo').onclick = () => { if (undoAction) void run($('#undo'), undoAction); };
+$('#btn-scroll-top').onclick = () => scrollAll(false);
+$('#btn-scroll-bottom').onclick = () => scrollAll(true);
+document.addEventListener('scroll', scheduleScrollUpdate, { passive: true, capture: true });
+window.addEventListener('resize', scheduleScrollUpdate, { passive: true });
+if (typeof ResizeObserver === 'function') {
+  scrollResize = new ResizeObserver(scheduleScrollUpdate);
+  toastResize = new ResizeObserver(syncToastHeight);
+  toastResize.observe($('#toast'));
+}
+if (typeof MutationObserver === 'function' && document.querySelector('main')) {
+  new MutationObserver(scheduleScrollUpdate).observe(document.querySelector('main'), { childList: true, subtree: true });
+}
+scheduleScrollUpdate();
 
 function header() {
   const cid = scope.conversationId, title = cid ? state.conversationState?.title || window.sidecar?.conversationTitle || '当前对话' : '新建对话';
@@ -104,9 +157,12 @@ function header() {
   setText($('#access-label'), armed ? '待首条消息生效' : on ? 'ON' : 'OFF');
   $('#cancel-arm').hidden = !armed;
   $('#cancel-arm').disabled = Boolean(accessRequest);
-  const toggle = $('#toggle-capsule');
+  const toggle = $('#toggle-capsule'), hidden = localCapsuleHidden(state, scope);
+  const capsuleLabel = (hidden ? '显示' : '隐藏') + scopeNames[cid ? 'conversation' : 'draft'] + '胶囊';
   toggle.disabled = !state.settings;
-  setText(toggle, (localCapsuleHidden(state, scope) ? '显示' : '隐藏') + scopeNames[cid ? 'conversation' : 'draft'] + '胶囊');
+  toggle.setAttribute('aria-pressed', String(!hidden));
+  toggle.title = capsuleLabel;
+  toggle.setAttribute('aria-label', capsuleLabel);
 }
 
 function applyTheme() {
@@ -156,6 +212,7 @@ function receive(next) {
   header();
   document.getElementById(view).inert = false;
   views[view].update(next);
+  scheduleScrollUpdate();
 }
 function checkScope() {
   const next = readScope();
@@ -165,7 +222,6 @@ function checkScope() {
   scope = next;
   state = {}; models = []; modelRequest = accessRequest = null;
   $('#toast').hidden = true; undoAction = null;
-  $('#more-actions')?.hidePopover?.();
   mountViews(); header();
   void sync.refresh();
   if (!previous.conversationId && next.conversationId && previous.windowId === next.windowId) {
@@ -193,6 +249,7 @@ async function selectTab(name, focus = true) {
     document.getElementById(id).hidden = !selected;
     if (focus && selected) tab.focus();
   }
+  scheduleScrollUpdate();
   await sync.refresh();
 }
 for (const [i, tab] of tabs.entries()) {
@@ -222,16 +279,16 @@ function toggleAccess() {
   });
 }
 $('#access').onclick = $('#cancel-arm').onclick = toggleAccess;
-function menuAction(id, action) {
+function topbarAction(id, action) {
   const control = $(id);
-  control.onclick = () => { $('#more-actions')?.hidePopover?.(); void action(control); };
+  control.onclick = () => { void action(control); };
 }
-menuAction('#toggle-capsule', control => capsule(control, localCapsuleHidden(state, scope)));
-menuAction('#test-connection', control => run(control, async () => {
+topbarAction('#toggle-capsule', control => capsule(control, localCapsuleHidden(state, scope)));
+topbarAction('#test-connection', control => run(control, async () => {
   const owner = scope, result = await post('/api/test-connection', scope);
   if (owner === scope) toast(result.message || '连接正常');
 }));
-menuAction('#quick-diagnostics', async () => {
+topbarAction('#quick-diagnostics', async () => {
   await selectTab('settings');
   if (view === 'settings') views.settings.diagnostics();
 });

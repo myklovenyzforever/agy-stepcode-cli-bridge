@@ -59,13 +59,30 @@ async function layoutAndTabs() {
       check(frame.contentWindow.innerWidth === width, 'incorrect test viewport');
       check(root.scrollWidth <= root.clientWidth && doc().body.scrollWidth <= root.clientWidth, name + ' overflows at ' + width);
       check(q('.topbar').getBoundingClientRect().height === 36, 'header height at ' + width);
+      check(!q('#more') && !q('#more-actions'), 'legacy more menu must be removed');
+      const logo = q('.topbar img'), actions = q('.topbar-actions'), actionBtns = qa('.topbar-actions > button');
+      check(logo && actions && actionBtns.map(b => b.id).join(',') === 'test-connection,toggle-capsule,quick-diagnostics', 'three inline action buttons next to logo');
+      check(actions.getBoundingClientRect().left >= logo.getBoundingClientRect().right - 1, 'inline buttons must sit right of logo');
+      check(new Set(actionBtns.map(b => Math.round(b.getBoundingClientRect().top))).size === 1, 'inline action buttons must share one row');
+      const actionStyle = getComputedStyle(actions);
+      check((actionStyle.display === 'flex' || actionStyle.display === 'inline-flex') && actionStyle.flexGrow === '0' && actionStyle.flexShrink === '0', 'inline action container contract');
+      for (const button of actionBtns) check(button.title && button.getAttribute('aria-label') && button.querySelector('svg'), button.id + ' icon and accessible name');
+      check(actions.getBoundingClientRect().right <= q('#conversation-title').getBoundingClientRect().left + 1, 'actions overlap conversation title');
+      check(actions.getBoundingClientRect().right <= q('#access').getBoundingClientRect().left + 1, 'actions overlap access switch');
+      for (const [id, label] of [['btn-scroll-top', '回到顶部'], ['btn-scroll-bottom', '滑到底部']]) {
+        const control = q('#' + id);
+        check(control?.getAttribute('aria-label') === label && control.title === label, id + ' accessible label');
+        check(control.querySelector('svg') && !control.textContent.trim(), id + ' must be a pure arrow');
+      }
+      const fabBox = q('.scroll-fab-group').getBoundingClientRect();
+      check(fabBox.left >= 0 && fabBox.right <= width, 'scroll controls overflow at ' + width);
       const visibleText = qa('body *').filter(n => visible(n) && [...n.childNodes].some(c => c.nodeType === 3 && c.textContent.trim()));
       const small = visibleText.find(n => parseFloat(getComputedStyle(n).fontSize) < 12);
       check(!small, 'text below 12px in ' + (small?.className || small?.tagName));
       if (name === 'workbench') {
         const task = q('.active-task'), config = q('.config-strip');
-        check(task.getBoundingClientRect().top < config.getBoundingClientRect().top, 'task must precede configuration');
-        check(!config.open, 'secondary configuration starts collapsed');
+        check(config.getBoundingClientRect().top < task.getBoundingClientRect().top, 'configuration must precede the active task');
+        check(config.open, 'configuration starts expanded');
       }
       result.layouts++;
     }
@@ -76,6 +93,20 @@ async function layoutAndTabs() {
     check(selected.id === 'tab-' + expected && doc().activeElement === selected && selected.tabIndex === 0, key + ' roving focus');
     check(qa('[role=tab]').filter(t => t.tabIndex === 0).length === 1 && visible(q('#' + expected)), key + ' panel visibility');
   }
+}
+
+async function topbarActions() {
+  stage = 'inline topbar actions and diagnostics shortcut';
+  const test = q('#test-connection'), diagnostics = q('#quick-diagnostics'), capsule = q('#toggle-capsule');
+  for (const button of [test, diagnostics, capsule]) check(button.title && button.getAttribute('aria-label') && button.querySelector('svg'), button.id + ' accessible icon button');
+  const before = (await observations()).calls.length;
+  test.click();
+  await wait(async () => (await observations()).calls.slice(before).some(call => call.path === '/api/test-connection'), 'test connection action');
+  diagnostics.click();
+  await wait(() => q('#tab-settings').getAttribute('aria-selected') === 'true' && q('#diagnostics').open
+    && doc().activeElement === q('#diagnostics summary'), 'diagnostics shortcut');
+  await tab('workbench');
+  check(capsule.getAttribute('aria-pressed') === 'true' && capsule.title.includes('隐藏'), 'capsule toggle reflects visible state');
 }
 
 function contrast(element) {
@@ -166,7 +197,8 @@ async function reader(a, rawPatch) {
   check(wrap.getAttribute('aria-pressed') === 'false' && getComputedStyle(patch.querySelector('ins')).whiteSpace === 'pre', 'raw patch layout');
   patch.querySelector('.patch-tools button:last-child').click();
   await wait(() => clipboard === rawPatch, 'verbatim CRLF clipboard payload');
-  const step = qa('#workbench details.step').find(n => n.firstElementChild.textContent === 'fixture step');
+  const step = qa('#workbench details.step').find(n => n.firstElementChild.textContent.includes('fixture step'));
+  check(step?.querySelector('.step-icon svg'), 'key step must render an SVG icon');
   const reads = async () => (await jobCalls()).filter(c => c.query.id === a && c.query.stepIndex === step.dataset.index);
   check(step && (await reads()).length === 0, 'eager step body request');
   step.open = true;
@@ -225,17 +257,91 @@ async function steer(a, b) {
   await wait(() => badge.textContent === '任务已结束' && area.readOnly, 'ended badge');
 }
 
+async function scrollControls() {
+  stage = 'page and long-reply scroll arrows with toast clearance';
+  await tab('workbench');
+  frame.style.width = '360px';
+  await afterPaint();
+  const page = doc().scrollingElement, reply = q('#workbench .reply-scroll');
+  const top = q('#btn-scroll-top'), bottom = q('#btn-scroll-bottom');
+  page.scrollTo(0, 0); reply.scrollTop = 0;
+  reply.dispatchEvent(new Event('scroll')); page.dispatchEvent(new Event('scroll'));
+  await wait(() => top.hidden && !bottom.hidden, 'scroll arrows at the top');
+  bottom.click();
+  await wait(() => page.scrollHeight - page.clientHeight - page.scrollTop <= 4
+    && reply.scrollHeight - reply.clientHeight - reply.scrollTop <= 4, 'smooth scroll to bottom', 4000);
+  check(!top.hidden, 'up arrow missing at the bottom');
+  top.click();
+  await wait(() => page.scrollTop === 0 && reply.scrollTop === 0, 'smooth scroll to top', 4000);
+  await afterPaint();
+  check(reply.scrollHeight > reply.clientHeight + 40, 'fixture reply must overflow .reply-scroll (' + reply.scrollHeight + '/' + reply.clientHeight + ')');
+  page.scrollTo(0, 0); reply.scrollTop = 80; reply.dispatchEvent(new Event('scroll'));
+  await wait(() => !top.hidden, 'reply-only scroll shows the up arrow');
+  top.click();
+  await wait(() => reply.scrollTop <= 4, 'up arrow resets the long reply', 4000);
+
+  q('#toast').hidden = false; q('#undo').hidden = true;
+  q('#toast-message').textContent = '滚动按钮与 Toast 共存检查';
+  await afterPaint(); await afterPaint();
+  const fab = q('.scroll-fab-group').getBoundingClientRect(), notice = q('#toast').getBoundingClientRect();
+  check(fab.bottom <= notice.top || fab.top >= notice.bottom || fab.right <= notice.left || fab.left >= notice.right, 'scroll arrows overlap the toast');
+  q('#toast').hidden = true;
+  await afterPaint();
+}
+
 async function history() {
-  stage = 'history cursor, inline previews, Fork and Continue';
+  stage = 'grouped history by conversation, scope, filters, cursor, inline previews, Fork and Continue';
   await tab('history');
   await wait(() => !q('.older').disabled && visible(q('.older')), 'older records button');
+  const groups = qa('.conv-group');
+  check(groups.length === 2 && groups[0].dataset.key === 'pane' && groups[0].open, 'current conversation group must be expanded first');
   check(qa('.history-row').length === 25, 'initial page size');
+  const otherGroup = q('.conv-group[data-key="other-chat"]');
+  check(otherGroup && !otherGroup.open && otherGroup.textContent.includes('另一个历史对话'), 'other conversation grouped and collapsed by default');
+  otherGroup.querySelector('summary').click();
+  await afterPaint();
+  check(otherGroup.open, 'conversation group can be expanded manually');
+  const refreshAt = (await observations()).calls.length;
+  await tab('history');
+  await wait(async () => (await observations()).calls.slice(refreshAt).some(call => call.path === '/api/state' && call.query.view === 'history'), 'grouped history refresh');
+  check(q('.conv-group[data-key="other-chat"]').open, 'manual expansion must survive refresh');
+
+  q('[data-key="other-history-0"]').click();
+  await wait(() => q('.history-drawer').open && q('.history-inspector .job-status')?.textContent.includes('失败'), 'cross-conversation record details');
+  q('.close-drawer').click();
+  await wait(() => !q('.history-drawer').open, 'close cross-conversation details');
+
+  const scopeSelect = q('.history-filters [name="scopeMode"]');
+  check(scopeSelect.value === 'all', 'history scope defaults to all conversations');
+  scopeSelect.value = 'current';
+  scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  await wait(() => qa('.conv-group').length === 1 && q('.conv-group')?.dataset.key === 'pane'
+    && !q('.older').disabled && visible(q('.older')), 'current-conversation filter');
+  q('.older').click();
+  await wait(() => q('[data-key="history-00"]'), 'current-conversation second page');
+  const pageCalls = (await observations()).calls.filter(call => call.path === '/api/history');
+  check(pageCalls.some(call => call.query.cursor && call.query.conversationId === 'pane' && call.query.historyScope === 'current'), 'page missing scoped cursor');
+
+  scopeSelect.value = 'all';
+  scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  await wait(() => qa('.conv-group').length === 2 && q('.conv-group[data-key="other-chat"]')?.open, 'all-conversation scope restores groups and state');
+  const search = q('.history-filters [name="search"]');
+  input(search, '跨对话记录');
+  await wait(() => qa('.conv-group').length === 1 && q('.conv-group')?.dataset.key === 'other-chat' && qa('.history-row').length === 3, 'search intersects grouped history');
+  input(search, '');
+  await wait(() => qa('.conv-group').length === 2, 'clearing search restores groups');
+  const status = q('.history-filters [name="status"]');
+  status.value = 'failed';
+  status.dispatchEvent(new Event('change', { bubbles: true }));
+  await wait(() => qa('.conv-group').length === 1 && q('.conv-group')?.dataset.key === 'other-chat' && qa('.history-row').length === 1, 'status intersects grouped history');
+  status.value = '';
+  status.dispatchEvent(new Event('change', { bubbles: true }));
+  await wait(() => qa('.conv-group').length === 2 && !q('.older').disabled && visible(q('.older')), 'clearing status restores groups');
+
   q('.older').click();
   await wait(() => qa('.history-row').length > 25, 'second page');
   const rows = qa('.history-row');
-  check(new Set(rows.map(n => n.dataset.key)).size === rows.length, 'duplicate cursor records');
-  const pageCalls = (await observations()).calls.filter(c => c.path === '/api/history');
-  check(pageCalls.some(c => c.query.cursor && c.query.conversationId === 'pane'), 'page missing scoped cursor');
+  check(new Set(rows.map(node => node.dataset.key)).size === rows.length, 'duplicate cursor records');
   q('[data-key="history-00"]').click();
   await wait(() => q('.history-drawer').open && q('.thread-preview code') && !q('.fork').disabled, 'inline preview');
   check(qa('.thread-preview .message').length === 5 && q('.thread-preview code').textContent === '  value', 'five-message formatted preview');
@@ -247,22 +353,25 @@ async function history() {
   check(visible(next) && doc().activeElement === next, 'inline Continue focus');
   input(next, 'continue fixture');
   q('.continue-form').requestSubmit();
-  await wait(async () => (await observations()).calls.some(c => c.path === '/api/run' && c.body?.threadId === forkId), 'Continue bound to fork');
+  await wait(async () => (await observations()).calls.some(call => call.path === '/api/run' && call.body?.threadId === forkId), 'Continue bound to fork');
   await wait(() => q('#tab-workbench').getAttribute('aria-selected') === 'true', 'return to continued job');
 }
 
 async function hideUndo() {
-  stage = 'scoped capsule hide and verbatim Undo from the panel';
-  async function roundtrip(scope, openMenu = true) {
+  stage = 'scoped capsule hide and verbatim Undo from the inline topbar button';
+  async function roundtrip(scope) {
     const prior = (await observations()).calls.filter(c => c.path === '/api/capsule-visibility').length;
-    if (openMenu) q('#more').click();
-    q('#toggle-capsule').click();
-    await wait(() => visible(q('#undo')), 'Undo receipt');
+    const toggle = q('#toggle-capsule');
+    const initiallyVisible = toggle.getAttribute('aria-pressed') === 'true';
+    toggle.click();
+    await wait(() => visible(q('#undo')) && toggle.getAttribute('aria-pressed') === String(!initiallyVisible), 'Undo receipt and capsule state');
+    check(toggle.title.includes(initiallyVisible ? '显示' : '隐藏'), 'capsule title follows visibility');
     q('#undo').click();
     const recent = await wait(async () => {
       const calls = (await observations()).calls.filter(c => c.path === '/api/capsule-visibility').slice(prior);
       return calls.length === 2 && calls;
     }, 'Undo replay');
+    await wait(() => toggle.getAttribute('aria-pressed') === String(initiallyVisible), 'capsule state restored');
     check(recent[0].body.scope === scope && !recent[0].body.visible, 'wrong hiding scope');
     check(JSON.stringify(recent[1].body) === JSON.stringify(recent[0].undoPayload), 'Undo altered Hub payload');
     check((await observations()).overlayEnabled, 'local hide changed global overlay');
@@ -322,8 +431,10 @@ try {
   await wait(() => q('#access') && !q('#access').disabled, 'initial Hub response');
   const { a, b, patch } = await observations();
   await layoutAndTabs();
+  await topbarActions();
   await accountsAndTheme();
   await reader(a, patch);
+  await scrollControls();
   await steer(a, b);
   await history();
   await hideUndo();

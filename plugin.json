@@ -1,7 +1,7 @@
 {
   "name": "agy-stepcode-bridge",
   "displayName": "AGY-StepCode-Bridge",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "license": "MIT",
   "repository": "https://github.com/myklovenyzforever/agy-stepcode-cli-bridge",
   "description": "Antigravity to StepCode CLI bridge with Gemini smart model and reasoning-effort selection, reasoning caps, topbar floating capsule, native Right Sidecar panel, per-conversation ON/OFF hard gate, live model & thinking level switcher, custom API/URL & live cost quota viewer, large-file slice reader, and unlimited async job control.",

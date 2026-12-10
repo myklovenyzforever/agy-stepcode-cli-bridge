@@ -15,6 +15,44 @@ const deliveries = { queued_for_start: '待任务启动', delivered: '已送达'
 const steerDrafts = new Map();
 const stepBodies = new Map();
 const stepKey = (cid, id, revision, index) => JSON.stringify([cid, id, revision, index]);
+const stepIconPaths = {
+  plug: 'M5.5 2v3m5-3v3M4 5h8v2a4 4 0 0 1-8 0zM8 11v3',
+  thread: 'M3 2v8a3 3 0 0 0 3 3h5m-3-3 3 3-3 2M3 6h8',
+  turn: 'm5 3 7 5-7 5z',
+  reasoning: 'M5.5 11c0-2-2-2.4-2-5a4.5 4.5 0 0 1 9 0c0 2.6-2 3-2 5zM6 14h4',
+  message: 'M2 3h12v8H7l-4 3v-3H2z',
+  terminal: 'M2 3h12v10H2zM5 6l2 2-2 2m4 0h3',
+  file: 'M4 1.5h5l3.5 3.6V14H4zM9 2v4h3',
+  search: 'M7 2a5 5 0 1 0 0 10A5 5 0 0 0 7 2Zm3.8 8.8L14 14',
+  web: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0ZM2 8h12M8 2q-5 6 0 12 5-6 0-12Z',
+  plan: 'm2 4 1 1 2-2m2 1h7M2 8h2m3 0h7M2 12h2m3 0h7',
+  bolt: 'm9.5 1.5-6.3 7.7h4.1l-.8 5.3 6.3-7.7H8.7z',
+  wrench: 'M9.5 2a3.5 3.5 0 0 0-4.3 4.3L2 9.5 6.5 14l3.2-3.2A3.5 3.5 0 0 0 14 6.5l-2.4 1-2.1-2.1z'
+};
+function stepIcon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [key, value] of Object.entries({ width: '13', height: '13', viewBox: '0 0 16 16', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
+  svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+  svg.firstChild.setAttribute('d', stepIconPaths[name] || stepIconPaths.wrench);
+  return svg;
+}
+function stepIconName(step) {
+  const kind = String(step.kind || step.toolName || '').toLowerCase();
+  const text = [kind, step.label, step.displayLabel, step.action, step.toolName].filter(Boolean).join(' ').toLowerCase();
+  if (/\b(command|terminal|exec|bash)\b|运行命令|执行命令/.test(text)) return 'terminal';
+  if (/\b(file|edit|patch|write)\b|编辑文件|修改文件/.test(text)) return 'file';
+  if (/\b(search|grep|find|ls)\b|搜索|查找/.test(text)) return 'search';
+  if (/\b(web|websearch)\b|网页|联网/.test(text)) return 'web';
+  if (/\bplan\b|计划/.test(text)) return 'plan';
+  if (/\bsteer\b|纠偏/.test(text)) return 'bolt';
+  if (/\b(reasoning|think|thought)\b|思考|推理/.test(text)) return 'reasoning';
+  if (/\b(message|note)\b|说明|消息/.test(text)) return 'message';
+  if (/\bturn\b|开始本轮/.test(text)) return 'turn';
+  if (/\bthread\b|会话|线程/.test(text)) return 'thread';
+  if (/\b(system|connect|mcp)\b|连接/.test(text)) return 'plug';
+  return 'wrench';
+}
 
 function createSteer(root, ctx, getCurrent) {
   root.innerHTML = `<label>追加指令<textarea rows="2" placeholder="向当前任务补充要求"></textarea></label>
@@ -85,7 +123,7 @@ function jobMetadata(job) {
   const values = [
     ['Job ID', job.jobId], ['线程', job.threadId], ['工作目录', job.cwd],
     ['模型 / 档位', [job.modelFullId || job.model, job.reasoningEffort].filter(Boolean).join(' · ')],
-    ['选择来源', ({ agent_auto: 'Gemini 智能选择', ui_lock: '面板设置', user_forced: '本次指定', merged: '合并配置' })[job.selectionSource]],
+    ['选择来源', ({ agent_auto: '按需分配', ui_lock: '面板设置', user_forced: '本次指定', merged: '合并配置' })[job.selectionSource]],
     ['执行权限', job.legacySandboxNeedsConfirm ? '旧权限待确认' : job.sandbox], ['开始', formatTime(job.createdAt)],
     ['首字耗时', job.ttftMs != null ? (job.ttftMs / 1000).toFixed(1) + ' 秒' : ''],
     ['输出速度', speed.avgTokPerSec ? speed.avgTokPerSec + ' tok/s' : ''],
@@ -117,10 +155,10 @@ function createInspector(root, ctx) {
     <button type="button" class="cancel-job danger" hidden>中止任务</button></article>`;
   const $ = s => root.querySelector(s);
   const article = $('article'), scroll = $('.reply-scroll'), reply = $('.reply'), jump = $('.back-to-latest');
-  let job, scope, request, lifetime, follow = true;
+  let job, scope, owner, request, lifetime, follow = true;
   const pendingSteps = new Map();
   const steer = createSteer($('.steer'), ctx, () => job);
-  function visible() { return ctx.scope === scope && ctx.view === view && root.isConnected && !document.hidden; }
+  function visible() { return owner === ctx.scope && ctx.view === view && root.isConnected && !document.hidden; }
   function tailChanged() {
     if (scroll.clientHeight) follow = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 32;
     jump.hidden = !job || job.status !== 'running' || follow;
@@ -175,7 +213,11 @@ function createInspector(root, ctx) {
   }
   function createStep(step) {
     const node = el(step.hasDetail === false ? 'div' : 'details', 'step');
-    node.append(el(node.tagName === 'DETAILS' ? 'summary' : 'span', 'step-title'));
+    const title = el(node.tagName === 'DETAILS' ? 'summary' : 'span', 'step-title');
+    const icon = el('span', 'step-icon');
+    const label = el('span', 'step-label');
+    title.append(icon, label, el('span', 'step-badges'));
+    node.append(title);
     if (node.tagName === 'DETAILS') {
       node.append(el('div', 'step-body', '正在读取步骤…'));
       node.addEventListener('toggle', () => {
@@ -200,6 +242,7 @@ function createInspector(root, ctx) {
     cancel.hidden = !running;
     cancel.disabled = ['cancelling', 'finalizing'].includes(job.phase);
     steer(job);
+    if (scope.conversationId !== ctx.scope.conversationId) $('.steer').hidden = true;
     const replyText = content || (running ? '等待 StepCode 回复…' : '暂无回复');
     const changed = patchContent(reply, replyText, () => renderMarkdown(replyText));
     if (changed && follow && running) scroll.scrollTop = scroll.scrollHeight;
@@ -211,7 +254,22 @@ function createInspector(root, ctx) {
     syncRows($('.steps'), steps, s => [s.index, s.hasDetail !== false].join(':'), createStep, (node, step) => {
       node.dataset.index = String(step.index);
       const label = step.displayLabel || step.label || step.toolName || step.kind || '步骤 ' + (step.index + 1);
-      setText(node.firstChild, label + (step.exitCode ? ' · 退出码 ' + step.exitCode : ''));
+      setText(node.querySelector('.step-label'), label + (step.exitCode != null ? ' · 退出码 ' + step.exitCode : ''));
+      const icon = node.querySelector('.step-icon'), name = stepIconName(step);
+      if (icon.dataset.icon !== name) {
+        icon.replaceChildren(stepIcon(name));
+        icon.dataset.icon = name;
+      }
+      const badges = node.querySelector('.step-badges'), kind = String(step.kind || step.toolName || '').toLowerCase();
+      let badge = '', tone = '';
+      if (/\b(command|terminal|exec|bash)\b|运行命令|执行命令/.test([kind, step.label, step.displayLabel].join(' ').toLowerCase())) {
+        const state = String(step.status || '').toLowerCase();
+        if (['running', 'pending', 'started'].includes(state)) { badge = '进行中'; tone = 'running'; }
+        else if (['failed', 'error'].includes(state) || step.exitCode != null && Number(step.exitCode) !== 0) { badge = '失败'; tone = 'error'; }
+        else if (['done', 'completed', 'success', 'finished'].includes(state) || step.exitCode != null) { badge = '已完成'; }
+      } else if (/\b(file|edit|patch|write)\b|编辑文件|修改文件/.test([kind, step.label, step.displayLabel].join(' ').toLowerCase())) badge = '改动';
+      setText(badges, badge);
+      badges.className = 'step-badges' + (tone ? ' ' + tone : '');
       if (node.open) void loadStep(node);
     });
     const diff = { fileDiffs: job.fileDiffs, changedFiles: job.changedFiles, diffText: job.diffText, diffStat: job.diffStat,
@@ -232,7 +290,7 @@ function createInspector(root, ctx) {
   }
   function reset() {
     pause();
-    job = scope = null;
+    job = scope = owner = null;
     follow = true;
     $('.steps').replaceChildren();
     for (const slot of [reply, $('.diff'), $('.metadata'), $('.reply-copy'), $('.prompt'), $('.prompt-copy'), $('.reasoning pre')]) clearContent(slot);
@@ -247,9 +305,15 @@ function createInspector(root, ctx) {
       setText($('.empty'), ctx.scope.conversationId ? '当前对话暂无任务。' : '发送首条消息后，可在这里查看任务。');
       return;
     }
-    if (job?.jobId !== record.jobId || scope !== ctx.scope) {
+    const nextOwner = ctx.scope;
+    const nextCid = record.conversationId || nextOwner.conversationId || null;
+    const nextScope = nextCid && nextCid !== nextOwner.conversationId
+      ? { ...nextOwner, conversationId: nextCid, draftId: null }
+      : nextOwner;
+    if (job?.jobId !== record.jobId || owner !== nextOwner || (scope?.conversationId || null) !== (nextScope?.conversationId || null)) {
       reset();
-      scope = ctx.scope;
+      owner = nextOwner;
+      scope = nextScope;
       job = { ...record, revision: undefined };
       article.hidden = false;
       $('.empty').hidden = true;
@@ -280,9 +344,9 @@ function createInspector(root, ctx) {
 }
 
 function createWorkbench(root, ctx) {
-  root.innerHTML = `<div class="active-task"></div><label class="task-picker" hidden>切换任务<select></select></label>
-    <details class="config-strip"><summary><span>模型 · 档位 · 权限</span><span class="edit-label">编辑</span></summary>
-    <div class="config-editor stack"></div></details><p class="other-work muted" hidden></p>`;
+  root.innerHTML = `<details class="config-strip" open><summary><span>模型 · 档位 · 权限</span><span class="edit-label">编辑</span></summary>
+    <div class="config-editor stack"></div></details><label class="task-picker" hidden>切换任务<select></select></label>
+    <div class="active-task"></div><p class="other-work muted" hidden></p>`;
   const strip = root.querySelector('.config-strip'), picker = root.querySelector('.task-picker'), select = picker.querySelector('select');
   const config = createConfigEditor(root.querySelector('.config-editor'), ctx);
   const inspector = createInspector(root.querySelector('.active-task'), ctx);
@@ -298,7 +362,7 @@ function createWorkbench(root, ctx) {
     const record = unique.get(selected) || active[0] || recent[0];
     setText(strip.querySelector('summary span'), configSummary(state));
     strip.querySelector('summary').title = (current ? '当前对话' : '新对话默认') + ' · ' + configSummary(state);
-    if (strip.open) config(state);
+    if (strip.open) { config(state); void ctx.loadModels(); }
     void inspector.show(record);
     picker.hidden = unique.size < 2;
     setOptions(select, [...unique.values()].map(j => [j.jobId, (statusLabels[j.status] || j.status) + ' · ' + (j.promptPreview || j.jobId)]), record?.jobId);
@@ -306,7 +370,7 @@ function createWorkbench(root, ctx) {
     other.hidden = !state.otherWindowActiveCount;
     setText(other, '其他窗口运行中 · ' + (state.otherWindowActiveCount || 0));
   }
-  return { update, pause: inspector.pause, reset() { inspector.reset(); strip.open = false; selected = null; },
+  return { update, pause: inspector.pause, reset() { inspector.reset(); strip.open = true; selected = null; },
     select(id) { selected = id; } };
 }
 

@@ -20,8 +20,8 @@ function permissionState(state, shared) {
 
 function configSummary(state) {
   const effective = state.effectiveDefaults || {};
-  const model = effective.agentAutoModel ? '智能选模' : effective.model || '默认模型';
-  const effort = effective.agentAutoReasoningEffort ? '智能档位' : effective.reasoningEffort || '默认档位';
+  const model = effective.agentAutoModel ? '按需分配' : effective.model || '默认模型';
+  const effort = effective.agentAutoReasoningEffort ? '按需分配' : effective.reasoningEffort || '默认档位';
   const { tier, legacy } = permissionState(state, !state.conversationId);
   const sandbox = legacy ? '权限待确认' : tier === 'full-access' ? '完全放行' : '只读';
   return [model, effort, sandbox].join(' · ');
@@ -49,7 +49,7 @@ function createPermissions(root, save) {
 function createConfigEditor(root, ctx, globalDefaults = false) {
   root.innerHTML = `<div class="field-grid">
     <label>模型<select name="model"></select></label><label>思考档位<select name="reasoningEffort"></select></label>
-    <label>智能调档上限<select name="autoMaxReasoningEffort"></select></label>
+    <label>按需调档上限<select name="autoMaxReasoningEffort"></select></label>
     <div class="permissions span-all"></div>
   </div>
   <label class="check"><input type="checkbox" name="uiLockOverride">优先采用面板模型与档位</label>
@@ -66,7 +66,7 @@ function createConfigEditor(root, ctx, globalDefaults = false) {
   }
   const permission = createPermissions(root.querySelector('.permissions'), (control, sandbox) => save(control, { sandbox }));
   const actions = root.querySelector('.config-actions');
-  const auto = button('智能选择模型与档位', () => save(auto, { model: AUTO, reasoningEffort: AUTO }));
+  const auto = button('模型与档位按需分配', () => save(auto, { model: AUTO, reasoningEffort: AUTO }));
   const inherit = button('跟随默认权限', () => save(inherit, { sandbox: null }));
   const asDefault = button('设为新对话默认', () => save(asDefault, {}, { setAsDefault: true }));
   actions.append(auto, inherit, asDefault);
@@ -88,7 +88,7 @@ function createConfigEditor(root, ctx, globalDefaults = false) {
       m.id === own.model && m.provider === state.configDefaults?.defaultProvider);
     const selected = selectedModel ? modelId(selectedModel) : own.model || '';
     if (selected && selected !== AUTO && !choices.some(([v]) => v === selected)) choices.push([selected, selected]);
-    const inheritOpts = [['', '跟随默认'], [AUTO, '由 Gemini 智能选择']];
+    const inheritOpts = [['', '跟随默认'], [AUTO, '按需分配']];
     setOptions(fields.model, [...inheritOpts, ...choices], selected);
     const meta = selectedModel || ctx.models.find(m => modelId(m) === effective.fullId);
     const efforts = [...new Set([...(meta?.supportedReasoningEfforts || levels), ...([own.reasoningEffort].filter(v => v && v !== AUTO))])];
