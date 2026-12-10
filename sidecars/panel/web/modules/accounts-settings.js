@@ -1,4 +1,6 @@
-import { button, el, formatTime, patchContent, post, setField, setOptions, setText, syncRows } from './state-sync.js';
+(() => {
+const NS = (window.__StepCodePanel ||= {});
+const { button, el, formatTime, patchContent, post, setField, setOptions, setText, syncRows } = NS;
 
 const AUTO = '__agent_auto__';
 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -16,7 +18,7 @@ function permissionState(state, shared) {
   return { tier: tier === 'full-access' ? tier : 'read-only', legacy: Boolean(legacy || tier === 'workspace-write') };
 }
 
-export function configSummary(state) {
+function configSummary(state) {
   const effective = state.effectiveDefaults || {};
   const model = effective.agentAutoModel ? '智能选模' : effective.model || '默认模型';
   const effort = effective.agentAutoReasoningEffort ? '智能档位' : effective.reasoningEffort || '默认档位';
@@ -44,7 +46,7 @@ function createPermissions(root, save) {
   };
 }
 
-export function createConfigEditor(root, ctx, globalDefaults = false) {
+function createConfigEditor(root, ctx, globalDefaults = false) {
   root.innerHTML = `<div class="field-grid">
     <label>模型<select name="model"></select></label><label>思考档位<select name="reasoningEffort"></select></label>
     <label>智能调档上限<select name="autoMaxReasoningEffort"></select></label>
@@ -276,11 +278,11 @@ function providerEditor(form, ctx) {
   };
 }
 
-export function localCapsuleHidden(state, scope) {
+function localCapsuleHidden(state, scope) {
   return Boolean(scope.conversationId ? state.conversationState?.capsuleHidden : state.draftCapsuleHidden);
 }
 
-export function createSettings(root, ctx) {
+function createSettings(root, ctx) {
   root.innerHTML = `<section class="card"><div class="section-head"><h2>账户额度</h2><button type="button" id="refresh-quota">刷新额度</button></div>
     <p class="muted">暂无账户额度</p><div class="accounts"></div></section>
     <details class="card"><summary>配置服务商</summary><form class="provider-form stack" autocomplete="off"></form></details>
@@ -359,3 +361,6 @@ export function createSettings(root, ctx) {
     diagnostics() { $('#diagnostics').open = true; $('#diagnostics summary').focus(); }
   };
 }
+
+Object.assign(NS, { configSummary, createConfigEditor, localCapsuleHidden, createSettings });
+})();

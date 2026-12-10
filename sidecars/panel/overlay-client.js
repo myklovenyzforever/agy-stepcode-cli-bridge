@@ -756,7 +756,7 @@
       delete window[GLOBAL_KEY];
     }
   }
-  const self = { instanceId, ownerId, version:cfg.version || '2.0.0', isOpen:() => menuOpen,
+  const self = { instanceId, ownerId, version:cfg.version || '2.0.1', isOpen:() => menuOpen,
     getState:() => state, updateState, deliverRpcResponses, dispose, destroy:dispose };
   window[GLOBAL_KEY] = self;
   listen(window, 'popstate', routeChanged);

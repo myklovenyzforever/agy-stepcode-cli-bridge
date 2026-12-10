@@ -1,6 +1,9 @@
-import { button, el, formatTime, get, isComposing, post, scopeKey, setOptions, setText, syncRows } from './state-sync.js';
-import { createInspector, statusLabels } from './job-inspector.js';
-import { renderMarkdown } from './markdown-diff.js';
+(() => {
+const NS = (window.__StepCodePanel ||= {});
+const {
+  button, el, formatTime, get, isComposing, post, scopeKey, setOptions, setText, syncRows,
+  createInspector, statusLabels, renderMarkdown
+} = NS;
 
 const PAGE_SIZE = 25;
 const pages = new Map();
@@ -30,7 +33,7 @@ function previewMessages(messages) {
   return fragment;
 }
 
-export function createHistory(root, ctx) {
+function createHistory(root, ctx) {
   root.innerHTML = `<div class="card"><div class="section-head"><h2>调用记录</h2><span class="count muted"></span></div>
     <form class="history-filters stack"><label>搜索<input type="search" name="search" aria-describedby="search-scope"></label>
       <span class="muted" id="search-scope">搜索范围：预览、路径、Job/Thread ID</span>
@@ -272,3 +275,6 @@ export function createHistory(root, ctx) {
     }
   };
 }
+
+Object.assign(NS, { createHistory });
+})();

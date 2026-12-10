@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { HttpBridgeServer } from '../lib/http-bridge.mjs';
 import { PLUGIN_ROOT } from '../lib/paths.mjs';
 import { browserReport, systemBrowser } from './helpers/browser.mjs';
@@ -32,6 +33,16 @@ test('Sidecar serves exactly the five installed JS modules with the right MIME a
     assert.equal((await fetch(panel.url + '/modules/unlisted.js')).status, 404);
     const html = await (await fetch(panel.url)).text();
     assert.ok(html.includes('/preload.js') && html.includes('/app.js'));
+    assert.ok(!html.includes('type="module"'), 'sidecar HTML must load classic script so host SafeContentFrame/proxy iframes never block ES module CORS');
+    const appRes = await fetch(panel.url + '/app.js');
+    assert.equal(appRes.status, 200);
+    assert.equal(appRes.headers.get('content-type'), 'application/javascript; charset=utf-8');
+    assert.equal(appRes.headers.get('cache-control'), 'no-store');
+    const bundle = await appRes.text();
+    new vm.Script(bundle, { filename: 'app.js' });
+    assert.ok(!/^\s*(?:import|export)\s/m.test(bundle), 'bundled /app.js must be self-contained classic JS without ESM import/export');
+    for (const name of moduleNames) assert.ok(bundle.includes('//# sourceURL=/modules/' + name), 'bundle missing ' + name);
+    assert.ok(bundle.includes('__ANTIGRAVITY_SIDECAR_SEARCH__'), 'panel scope reader must support SafeContentFrame search fallback');
   } finally { await panel.close(); }
 });
 
@@ -128,6 +139,8 @@ test('system headless browser exercises the live Sidecar and the capsule at meas
     provider: hub.resolveEffectiveParams(scope).provider, sandbox: hub.resolveEffectiveParams(scope).sandbox,
     legacy: hub.resolveEffectiveParams(scope).legacySandboxNeedsConfirm, overlayEnabled: hub.store.getSettings().enableWindowOverlay });
   const fixtureRoutes = new Map([
+    // Block every /modules/* path to prove the panel boots from the single classic /app.js bundle alone.
+    ...moduleNames.map(name => ['GET /modules/' + name, () => new Response('blocked', { status: 404 })]),
     ['GET /harness', () => new Response('<!doctype html><meta charset="utf-8"><title>Bridge regression</title><iframe id="panel" style="width:460px;height:800px;border:0" src="/?conversationId=pane&windowId=pane-window"></iframe><script type="module" src="/browser-checks.js"></script>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })],
     ['GET /browser-checks.js', () => new Response(read('tests/helpers/browser-checks.js'), { headers: { 'Content-Type': 'application/javascript' } })],
     ['GET /overlay.js', () => new Response(read('sidecars/panel/overlay-client.js'), { headers: { 'Content-Type': 'application/javascript' } })],

@@ -21,12 +21,20 @@ export function registerPanelRoutes(app, Response, hubClient) {
     });
   });
 
-  app.page('/app.js', () => new Response(readWebAsset('app.js'), {
+  const modules = ['state-sync.js', 'markdown-diff.js', 'accounts-settings.js', 'job-inspector.js', 'history-threads.js'];
+  function buildPanelBundle() {
+    return [
+      "'use strict';",
+      ...modules.map((name) => `${readWebAsset(join('modules', name))}\n//# sourceURL=/modules/${name}`),
+      `${readWebAsset('app.js')}\n//# sourceURL=/app.js`,
+    ].join('\n\n');
+  }
+
+  app.page('/app.js', () => new Response(buildPanelBundle(), {
     contentType: 'application/javascript; charset=utf-8',
     headers: { 'Cache-Control': 'no-store' },
   }));
 
-  const modules = ['state-sync.js', 'markdown-diff.js', 'job-inspector.js', 'accounts-settings.js', 'history-threads.js'];
   for (const name of modules) {
     app.page('/modules/' + name, () => new Response(readWebAsset(join('modules', name)), {
       contentType: 'application/javascript; charset=utf-8',

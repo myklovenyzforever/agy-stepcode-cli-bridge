@@ -2,6 +2,11 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.0.1] - 2026-12-10
+
+- **修复右侧面板在 Antigravity 内嵌容器中白屏且点击无响应的问题**：`sidecars/panel/routes.mjs` 将 5 个前端模块与 `app.js` 按拓扑顺序实时拼装为单一经典脚本 `/app.js`，`index.html` 改为普通 `<script src="/app.js">`（移除 `<script type="module">` 与浏览器端 `/modules/*` 相对导入），彻底避免宿主 `SafeContentFrame` / 代理 iframe 拦截 ES 模块 CORS 或相对路径解析。
+- **补齐宿主查询参数兜底与可读错误提示**：`app.js` 优先读取 `window.__ANTIGRAVITY_SIDECAR_SEARCH__`，`state-sync.js` 兼容非 JSON 错误响应，并在初始化异常时于顶部状态栏直接提示原因。
+
 ## [2.0.0] - 2026-12-10
 
 - **权限与账号**。StepCode 实际执行 `read-only` 和 `full-access` 两档权限。旧 `workspace-write` 在首次写入前需要确认。模型与费用凭据按服务商和来源绑定，跨域费用鉴权需明确授权。编辑账号时也会保留仅存于 `auth.json` 的来源限制。

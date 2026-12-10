@@ -1,8 +1,12 @@
-import { clearContent, dateElapsed, el, formatTime, get, getJob, isComposing, ownActive, patchContent, post, setOptions, setText, syncRows, uniqueId } from './state-sync.js';
-import { configSummary, createConfigEditor } from './accounts-settings.js';
-import { copyButton, renderDiff, renderMarkdown } from './markdown-diff.js';
+(() => {
+const NS = (window.__StepCodePanel ||= {});
+const {
+  clearContent, dateElapsed, el, formatTime, get, getJob, isComposing, ownActive,
+  patchContent, post, setOptions, setText, syncRows, uniqueId,
+  configSummary, createConfigEditor, copyButton, renderDiff, renderMarkdown
+} = NS;
 
-export const statusLabels = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已中止',
+const statusLabels = { running: '运行中', completed: '已完成', failed: '失败', cancelled: '已中止',
   interrupted: '已中断', unknown_outcome: '结果待核实' };
 const phases = { starting: '准备中', connecting: '连接中', starting_thread: '创建线程', resuming_thread: '恢复线程',
   running_turn: '执行中', thinking: '思考中', running_tool: '调用工具', running_command: '运行命令',
@@ -95,7 +99,7 @@ function jobMetadata(job) {
   return list;
 }
 
-export function createInspector(root, ctx) {
+function createInspector(root, ctx) {
   const view = root.closest('[role=tabpanel]').id;
   root.innerHTML = `<p class="empty">正在读取当前任务…</p><article class="inspector card" hidden>
     <header class="job-head"><div class="section-head"><span class="badge job-status"></span><time class="elapsed muted"></time></div>
@@ -275,7 +279,7 @@ export function createInspector(root, ctx) {
   return { show, reset, pause };
 }
 
-export function createWorkbench(root, ctx) {
+function createWorkbench(root, ctx) {
   root.innerHTML = `<div class="active-task"></div><label class="task-picker" hidden>切换任务<select></select></label>
     <details class="config-strip"><summary><span>模型 · 档位 · 权限</span><span class="edit-label">编辑</span></summary>
     <div class="config-editor stack"></div></details><p class="other-work muted" hidden></p>`;
@@ -305,3 +309,6 @@ export function createWorkbench(root, ctx) {
   return { update, pause: inspector.pause, reset() { inspector.reset(); strip.open = false; selected = null; },
     select(id) { selected = id; } };
 }
+
+Object.assign(NS, { statusLabels, createInspector, createWorkbench });
+})();

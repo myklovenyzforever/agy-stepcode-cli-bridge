@@ -1,6 +1,8 @@
-import { button, el } from './state-sync.js';
+(() => {
+const NS = (window.__StepCodePanel ||= {});
+const { button, el } = NS;
 
-export function copyButton(label, value) {
+function copyButton(label, value) {
   const control = button(label, async () => {
     try {
       await navigator.clipboard.writeText(value);
@@ -129,13 +131,13 @@ function blocks(parent, lines, depth) {
   }
 }
 
-export function renderMarkdown(value) {
+function renderMarkdown(value) {
   const root = el('div', 'markdown');
   blocks(root, String(value ?? '').replace(/\r\n?/g, '\n').split('\n'), 0);
   return root;
 }
 
-export function renderPatch(raw) {
+function renderPatch(raw) {
   const box = el('div', 'patch wrap'), bar = el('div', 'patch-tools');
   const wrap = button('自动换行', () => wrap.setAttribute('aria-pressed', String(box.classList.toggle('wrap'))), 'quiet');
   wrap.setAttribute('aria-pressed', 'true');
@@ -162,7 +164,7 @@ export function renderPatch(raw) {
   return box;
 }
 
-export function renderDiff(job) {
+function renderDiff(job) {
   const root = el('div', 'diff-files');
   const attribution = { observed: '观察到的变更', incomplete: '采集不完整', unattributable: '无法归因' };
   if (job.diffAttribution) root.append(el('span', 'badge attribution', attribution[job.diffAttribution] || job.diffAttribution));
@@ -188,3 +190,6 @@ export function renderDiff(job) {
   if (job.patchesTruncated) root.append(el('p', 'muted', '归档补丁已截断'));
   return root;
 }
+
+Object.assign(NS, { copyButton, renderMarkdown, renderPatch, renderDiff });
+})();

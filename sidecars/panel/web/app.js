@@ -1,7 +1,10 @@
-import { createStateSync, get, post, scopeKey, setText, uniqueId } from './modules/state-sync.js';
-import { createWorkbench } from './modules/job-inspector.js';
-import { createHistory } from './modules/history-threads.js';
-import { createSettings, localCapsuleHidden } from './modules/accounts-settings.js';
+(() => {
+const NS = window.__StepCodePanel || {};
+delete window.__StepCodePanel;
+const {
+  createStateSync, get, post, scopeKey, setText, uniqueId,
+  createWorkbench, createHistory, createSettings, localCapsuleHidden
+} = NS;
 
 const $ = selector => document.querySelector(selector);
 const tabs = [...document.querySelectorAll('[role=tab]')];
@@ -20,8 +23,11 @@ function localId(key, renew = false) {
 
 let scope, hostNotice, view = 'workbench', state = {}, models = [], modelRequest, accessRequest, undoAction, toastTimer;
 let views, sync;
+function readSearch() {
+  return (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) || location.search || '';
+}
 function readScope() {
-  const host = window.sidecar || {}, params = new URLSearchParams(location.search);
+  const host = window.sidecar || {}, rawSearch = readSearch(), params = new URLSearchParams(rawSearch);
   let overlay;
   for (const frame of new Set([window.parent, window.top])) {
     try { overlay = frame.__AGYStepCodeBridgeOverlay?.getState?.(); } catch { /* isolated host frame */ }
@@ -29,7 +35,7 @@ function readScope() {
   }
   const hostCid = 'conversationId' in host ? host.conversationId : overlay?.conversationId;
   // A live host notification supersedes the iframe's initial query until the iframe navigates.
-  if (hostNotice && hostNotice.search !== location.search) hostNotice = null;
+  if (hostNotice && hostNotice.search !== rawSearch) hostNotice = null;
   const cid = hostNotice ? hostNotice.conversationId : params.get('conversationId') ?? hostCid;
   const conversationId = String(cid ?? '').trim() || null;
   const windowId = hostNotice?.windowId || params.get('windowId') || host.windowId || overlay?.windowId || localId('window');
@@ -159,7 +165,7 @@ function checkScope() {
   scope = next;
   state = {}; models = []; modelRequest = accessRequest = null;
   $('#toast').hidden = true; undoAction = null;
-  $('#more-actions').hidePopover();
+  $('#more-actions')?.hidePopover?.();
   mountViews(); header();
   void sync.refresh();
   if (!previous.conversationId && next.conversationId && previous.windowId === next.windowId) {
@@ -218,7 +224,7 @@ function toggleAccess() {
 $('#access').onclick = $('#cancel-arm').onclick = toggleAccess;
 function menuAction(id, action) {
   const control = $(id);
-  control.onclick = () => { $('#more-actions').hidePopover(); void action(control); };
+  control.onclick = () => { $('#more-actions')?.hidePopover?.(); void action(control); };
 }
 menuAction('#toggle-capsule', control => capsule(control, localCapsuleHidden(state, scope)));
 menuAction('#test-connection', control => run(control, async () => {
@@ -230,19 +236,32 @@ menuAction('#quick-diagnostics', async () => {
   if (view === 'settings') views.settings.diagnostics();
 });
 
-scope = readScope();
-mountViews(); header();
-sync = createStateSync({ scope: () => scope, view: () => view,
-  query: tab => tab === 'history' ? views.history.query() : tab === 'workbench' ? { historyLimit: 12 } : {},
-  onState: receive, onClock: checkScope, onOffline(message) { setText($('#offline'), message); $('#offline').hidden = !message; } });
-for (const event of ['popstate', 'hashchange', 'focus']) window.addEventListener(event, checkScope);
-window.sidecar?.onConversationChange?.(event => {
-  const data = typeof event === 'string' || event === null ? { conversationId: event } : event ?? window.sidecar;
-  if (data && typeof data === 'object' && 'conversationId' in data) {
-    hostNotice = { conversationId: data.conversationId, windowId: data.windowId, draftId: data.draftId, search: location.search };
-  }
-  checkScope();
-});
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkScope(); });
-window.addEventListener('message', event => { if (event.data?.type === 'theme-change') applyTheme(); });
-sync.start();
+function showBootError(error) {
+  const banner = $('#offline');
+  if (!banner) return;
+  setText(banner, '面板初始化失败：' + (error?.message || String(error || '未知错误')));
+  banner.hidden = false;
+}
+window.addEventListener('error', event => { if (!views) showBootError(event.error || event.message); });
+
+try {
+  scope = readScope();
+  mountViews(); header();
+  sync = createStateSync({ scope: () => scope, view: () => view,
+    query: tab => tab === 'history' ? views.history.query() : tab === 'workbench' ? { historyLimit: 12 } : {},
+    onState: receive, onClock: checkScope, onOffline(message) { setText($('#offline'), message); $('#offline').hidden = !message; } });
+  for (const event of ['popstate', 'hashchange', 'focus']) window.addEventListener(event, checkScope);
+  window.sidecar?.onConversationChange?.(event => {
+    const data = typeof event === 'string' || event === null ? { conversationId: event } : event ?? window.sidecar;
+    if (data && typeof data === 'object' && 'conversationId' in data) {
+      hostNotice = { conversationId: data.conversationId, windowId: data.windowId, draftId: data.draftId, search: readSearch() };
+    }
+    checkScope();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkScope(); });
+  window.addEventListener('message', event => { if (event.data?.type === 'theme-change') applyTheme(); });
+  sync.start();
+} catch (error) {
+  showBootError(error);
+}
+})();
