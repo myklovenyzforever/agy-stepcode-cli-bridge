@@ -2,6 +2,10 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.2.1] - 2026-12-10
+
+- **修复插件热更新后常驻 MCP / Sidecar 报错 `HUB_OWNER_UNAVAILABLE (ping_identity_mismatch)`**：`mcp/hub-client.mjs` 的 `diagnoseOwner()` 不再把 Hub 的次/修订版本号死锁为精确字符串，改为校验 `protocolVersion === 2`（兼容旧版 `v2.x` 主版本号），避免任何 `v2.x` 热更新后旧 MCP 进程拒连新 Hub；真正发生跨主版本不兼容时区分返回 `ping_version_mismatch` 清晰提示，并保留完整的进程出生标识、端口与实例身份校验。
+
 ## [2.2.0] - 2026-12-10
 
 ### 里程碑汇总与文档发布整理

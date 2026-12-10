@@ -36,6 +36,14 @@ export async function processBirth(pid) {
   } catch { return null; }
 }
 
+export const HUB_PROTOCOL_VERSION = 2;
+
+export function isCompatibleHubVersion(version, protocolVersion) {
+  if (protocolVersion != null) return protocolVersion === HUB_PROTOCOL_VERSION;
+  const major = Number.parseInt(String(version || '').split('.')[0], 10);
+  return major === HUB_PROTOCOL_VERSION;
+}
+
 export function sameOwner(a, b) {
   return Boolean(a?.instanceId && a.bootGen != null && a.pid === b?.pid &&
     a.instanceId === b.instanceId && a.bootGen === b.bootGen &&
@@ -61,8 +69,11 @@ export async function diagnoseOwner(lease, lock) {
     });
     if (!res.ok) { await res.body?.cancel(); return birthDiagnosis('authentication_failed'); }
     const ping = await res.json();
-    if (ping.ok !== true || ping.version !== '2.2.0' || ping.port !== lease.port || !sameOwner(lease, ping)) {
+    if (ping.ok !== true || ping.port !== lease.port || !sameOwner(lease, ping)) {
       return birthDiagnosis('ping_identity_mismatch');
+    }
+    if (!isCompatibleHubVersion(ping.version, ping.protocolVersion)) {
+      return birthDiagnosis('ping_version_mismatch');
     }
     return { reason: 'owner_verified', lease, ping };
   } catch { return birthDiagnosis('owner_unresponsive'); }
@@ -152,7 +163,10 @@ export class HubClient {
       if (lease) return lease;
     }
     const reason = this.ownerDiagnosis?.reason || 'lease_missing';
-    throw Object.assign(new Error('Control Hub 无法确认所有者（' + reason + '）。'), { errorCode: 'HUB_OWNER_UNAVAILABLE', details: { reason }, statusCode: 503 });
+    const message = reason === 'ping_version_mismatch'
+      ? 'Control Hub 协议版本不兼容（ping_version_mismatch），请在 Antigravity 插件管理中重载 agy-stepcode-bridge。'
+      : 'Control Hub 无法确认所有者（' + reason + '）。';
+    throw Object.assign(new Error(message), { errorCode: 'HUB_OWNER_UNAVAILABLE', details: { reason }, statusCode: 503 });
   }
 
   async callApi(path, { method = 'GET', body = undefined, timeoutMs = 150_000 } = {}) {

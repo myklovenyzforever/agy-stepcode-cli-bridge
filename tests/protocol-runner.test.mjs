@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { open } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { diagnoseOwner, sameOwner } from '../mcp/hub-client.mjs';
+import { diagnoseOwner, isCompatibleHubVersion, sameOwner } from '../mcp/hub-client.mjs';
 import { panelRoutes } from './helpers/panel.mjs';
 import { join } from 'node:path';
 import { AGENT_AUTO, resolveBridgeDataDir, getBridgePaths, PLUGIN_ROOT } from '../lib/paths.mjs';
@@ -306,7 +306,12 @@ test('stdio MCP, Sidecar and authenticated daemon agree on v2, compact dispatch,
   git(f.work, 'init', '-q');
   const peer = attach();
   const version = (await peer.rpc('initialize', {})).serverInfo.version;
-  assert.equal(version, '2.2.0');
+  assert.equal(version, '2.2.1');
+  assert.equal(isCompatibleHubVersion('2.0.1'), true);
+  assert.equal(isCompatibleHubVersion('2.2.0'), true);
+  assert.equal(isCompatibleHubVersion('2.9.9', 2), true);
+  assert.equal(isCompatibleHubVersion('1.6.1'), false);
+  assert.equal(isCompatibleHubVersion('3.0.0', 3), false);
   for (const manifest of ['package.json', 'plugin.json']) assert.equal(json(join(PLUGIN_ROOT, manifest)).version, version);
   const tools = (await peer.rpc('tools/list', {})).tools;
   assert.deepEqual(tools.map(v => v.name).sort(), ['models', 'read_slice', 'run', 'sessions', 'ui', 'wait'].map(s => 'stepcode_' + s));
@@ -320,6 +325,7 @@ test('stdio MCP, Sidecar and authenticated daemon agree on v2, compact dispatch,
   for (const field of ['instanceId', 'bootGen', 'processBirth']) assert.equal(sameOwner(lease, { ...lock, [field]: 'changed' }), false);
   const owner = await diagnoseOwner(lease, lock);
   assert.equal(owner.reason, 'owner_verified');
+  assert.equal(owner.ping.protocolVersion, 2);
   assert.equal(owner.ping.processBirth, lock.processBirth);
   assert.equal((await diagnoseOwner({ ...lease, processBirth: 'another-process' }, lock)).reason, 'lock_identity_mismatch');
   assert.equal((await fetch(lease.url + '/api/state')).status, 401);
