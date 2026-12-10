@@ -1,7 +1,6 @@
 # AGY-Stepcode-CLI-Bridge
 
-> Google Antigravity IDE ↔ StepCode CLI (`step --mode rpc`) 零依赖可视化桥接插件：顶栏悬浮胶囊、原生右侧控制台、按对话硬拦截开关、Gemini 智能选模与调档、科研计划实时额度监控与无上限异步续等。
-> *Zero-dependency visual bridge connecting Google Antigravity IDE to local StepCode CLI with Gemini smart model/effort selection.*
+**v2.0.0** 将 Google Antigravity 的 MCP 与原生右侧面板接到本机 StepCode CLI（`step --mode rpc`）。两者共用一个鉴权 Hub，按对话保存授权、模型、线程和历史。Hub 和 MCP 使用 Node.js 内置模块，右侧面板由宿主的 Sidecar SDK 加载。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/myklovenyzforever/agy-stepcode-cli-bridge)](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest)
@@ -10,44 +9,14 @@
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-brightgreen.svg)](package.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/pulls)
 
-> [!IMPORTANT]
-> **接入方式与订阅适配说明（必读）**
-> - **科研计划专属适配**：本项目当前基于**阶跃星辰科研计划（StepFun Research Plan）专属 API 端点与专属额度查询方式（`/desk/v2/open/cost`）**开发与测试接入。
-> - **通用 API Key 兼容情况**：插件底层通过本机 StepCode CLI 发起兼容 OpenAI Chat Completions 协议的请求，若使用阶跃星辰开放平台标准按量 API（如 `https://api.stepfun.com/v1`）或其他兼容 `Base URL + Bearer API Key` 的自定义端点，可直接正常执行模型对话与编码任务；但若该端点不提供同款 `/desk/v2/open/cost` 计费接口，胶囊与面板仅不展示剩余额度百分比，不影响任务运行。
-> - **订阅制修改与 PR 贡献**：若您希望将本插件用于**阶跃星辰订阅套餐**（例如登录态鉴权、包月/周期订阅用量接口或其他自定义计费返回格式），可自行修改源码适配（详见文末[二次开发与提交 PR 指引](#二次开发与提交-pr-指引)），非常欢迎提交 Pull Request（PR）共同完善！
-
----
-
 ## 核心亮点
 
-- **顶栏悬浮胶囊 + 原生右侧辅助栏（零宿主侵入）**
-  - 通过本机 CDP 自动在 Antigravity 顶部菜单栏右侧共享槽位（`#agy-bridge-topbar-slot`）或输入栏挂载紧凑胶囊（**不修改宿主 `app.asar`**，可与 `AGY-Codex-Bridge` 并排停靠且不遮挡用量监控）；
-  - 胶囊左侧一键切换当前对话的 StepCode 授权开关（`● 开 / ○ 关`，新对话默认关闭），任务运行时实时跳秒显示耗时，**切换对话窗口会立即同步切换为对应对话的实时运行时间**；点击 `StepCode` 直接打开右侧面板，点击刷新按钮可即时重查最新额度，点击最右侧 `×` 可一键隐藏悬浮胶囊；
-  - 右侧面板顶栏精简为 **`实时监控`**、**`调用记录`**、**`模型设置`**、**`刷新`** 四个按钮，左上角阶跃星辰无背景圆形徽标右侧内置 **⚡ 小闪电连接检测按钮**（0 Token 检测本地 CLI 与上游 API 连通性、延迟并同步刷新额度），外观主题集中在 `模型设置` 内统一管理；
-  - 胶囊显隐按对话窗口独立记忆：在 A 对话隐藏仅对 A 生效，切换到 B 对话时按 B 的状态零延迟自动显示或隐藏；面板顶部常驻 **隐藏胶囊 / 显示胶囊** 按钮，可随时恢复当前对话，并保留原来的 `dual` 或 `composer` 停靠位置。
+- **对话隔离**。运行、续等、线程和文件操作依次使用显式 `conversationId`、已登记的 `windowId`、唯一匹配的工作区 `cwd`。无法唯一定位时返回 `CONVERSATION_REQUIRED`。关闭当前对话后，调用返回 `403 / STEPCODE_DISABLED`。
+- **草稿预授权**。在新建页打开开关，授权绑定当前窗口和草稿，可以取消，默认十分钟过期。首次登记全新对话时，Hub 先写入对话状态，再消费令牌。查看状态或模型目录只读取授权。已保存的对话继续沿用自己的开关。
+- **账户与额度**。侧栏并排显示各服务商的余额、周期、查询时间、凭据状态和额度池。「用于本对话」立即切换当前对话的模型来源。「设为 CLI 全局默认」单独写回 CLI 配置。
+- **任务阅读与续接**。工作台优先展示当前任务。可以按需展开步骤、按文件阅读补丁或追加指令。历史支持游标分页和线程预览。MCP 默认返回摘要，完整回复与差异按需获取。
 
-- **长任务双向阅读导航**
-  - 任务详情底部新增 **复制回复 / ↑ 到顶部** 操作栏，与顶部 **↓ 到底部** 对称；
-  - 面板右下角提供 **↑ 一键到顶 / ↓ 一键到底** 悬浮栈，回顶后退出流式自动吸底，避免轮询把正在阅读旧内容的用户拉回最新进度。
-
-- **实时与平均生成速度（tok/s）**
-  - 顶栏胶囊、实时监控与调用记录展示基于 4 秒滑动窗口的实时生成速度，覆盖正文、思考与工具参数流式增量；空闲超过 3 秒自动归零，完成后按模型活跃生成时长展示均速与峰值。
-
-- **按对话独立隔离 + 硬门禁安全控制**
-  - 每个 Antigravity 对话拥有独立的开关状态、所选模型、思考档位、读写沙盒策略与调用历史；
-  - 开关关闭时后端直接返回 `403 / STEPCODE_DISABLED` 硬拦截 `stepcode_run`，杜绝后台误调用消耗额度；关闭状态下仍可正常查看模型列表、测试连接和刷新剩余额度。
-
-- **Gemini 智能选模 / 调档 + 档位封顶**
-  - 模型与思考档位均可交给 Gemini 按任务匹配；轻量问答可选 Flash，主力编码、前端、规划、写作与常规计算优先 `stepfun/step-5`；
-  - Step 5 智能调档以实测甜点档 `high` 兜底，将误传的 `off` 纠正为真正极速档 `low`，并按 `high` / `xhigh` / `max` 上限自动钳制；不支持的档位会降级到目标模型的最高兼容档；
-  - 面板一键开启智能选型，实时显示当前生效模型、档位与来源；任务卡片、详情、历史与顶栏胶囊展示「智选 / 指定」状态，封顶时可悬停查看原请求档位。
-
-- **Step 5 深度推理 + 无上限异步接力 + 大文件安全分片**
-  - 默认选用 `stepfun/step-5` 与 `max` 思考档位，动态读取模型支持的思考档位并支持同步写入 `~/.stepcode/config.toml`；
-  - 单次 MCP 前台等待最多 120 秒，超长推理任务自动返回 `status: "running"` 与 `jobId` 后台无上限续等，支持运行中追加纠偏指令（`steer`）或一键中止（`cancel`）；
-  - 内置 `stepcode_read_slice` 按行分片读取 UTF-8 / UTF-16LE 大文件，避免超长文本塞爆上下文或触发命令行截断。
-
----
+插件支持阶跃星辰科研计划的费用接口及兼容的自定义接口。模型调用和费用查询分别配置。
 
 ## 支持系统与依赖要求
 
@@ -66,7 +35,7 @@
 | **Google Antigravity IDE** | **必需** | 插件宿主桌面端（提供 `sidecar_sdk` 承载右侧面板 `StepCode Bridge` 与 MCP 服务；开启本地 CDP 端口可额外挂载顶栏悬浮胶囊，未开启或设 `AGY_STEPCODE_DISABLE_CDP=1` 时右侧栏与全部 MCP 工具仍完全可用） |
 | **Node.js** | **必需** | **`>= 20.0.0`**（推荐 v20 / v22 / v24 LTS；完全基于 Node.js 原生内置模块、`fetch` 与 WebSocket 实现） |
 | **StepCode CLI (`step`)** | **必需** | 需已在本机安装并支持 `step --mode rpc --include-live-events`（默认按 `STEPCODE_BIN` → `~/.stepcode/bin/step[.exe]` → 系统 `PATH` 顺序自动查找） |
-| **阶跃星辰 API 凭据** | **必需** | 在右侧面板 `模型设置` 或 `~/.stepcode/models.json` + `~/.stepcode/auth.json`（或环境变量 `STEP_API_KEY`）配置 Base URL 与 API Key；当前额度面板默认适配**阶跃星辰科研计划**专属接口 |
+| **模型账户凭据** | 模型调用需要 | 在「账户与设置 → 配置服务商」绑定服务商、模型来源和密钥。官方 `stepfun` 来源兼容已有的全局环境凭据。 |
 | **Git** | 可选 | 用于克隆本仓库，以及在任务修改代码后自动统计 `changedFiles` / `diffStat` 变更差异（非 Git 普通文件夹同样可正常执行任务） |
 | **第三方 `npm` 依赖** | **0 个（免安装）** | **无需运行 `npm install`**，零第三方运行时依赖、零原生编译模块，克隆或复制即可直接运行 |
 
@@ -90,13 +59,13 @@ cd agy-stepcode-cli-bridge
 node scripts/install.mjs install
 ```
 
-安装器会将发行文件复制到 `~/.gemini/config/plugins/agy-stepcode-bridge` 并自动执行 `doctor` 健康检查（检查 Node 版本、33 个必需发行文件、JSON 格式、JS 语法及本机 StepCode CLI 可执行文件）。若已在目标插件目录中，直接运行 `node scripts/install.mjs doctor` 即可。重新加载 Antigravity 插件后，可从右侧辅助栏插件菜单打开 **StepCode Bridge**。[打开 StepCode Bridge](sidecar://agy-stepcode-bridge/panel/)
+安装器会将发行文件复制到 `~/.gemini/config/plugins/agy-stepcode-bridge` 并自动执行 `doctor` 健康检查（检查 Node 版本、发行清单、JSON 格式、JS 语法及 StepCode CLI 入口）。若已在目标插件目录中，直接运行 `node scripts/install.mjs doctor` 即可。重新加载 Antigravity 插件后，可从右侧辅助栏插件菜单打开 **StepCode Bridge**。[打开 StepCode Bridge](sidecar://agy-stepcode-bridge/panel/)
 
 卸载命令为 `node scripts/install.mjs uninstall`（仅移除插件目录中的发行文件，保留 `~/.stepcode` 模型配置与会话记录）。
 
 ### 方式三：下载 Release 压缩包直接解压（免 Git）
 
-前往 [Releases 页面](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest) 下载最新的 **`agy-stepcode-bridge-v1.6.1.zip`**，直接解压到 `~/.gemini/config/plugins/`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\`，压缩包内已自带 `agy-stepcode-bridge` 根目录），重新加载 Antigravity 插件即可生效。
+在发行页选择对应版本的压缩包。插件包内若包含 `agy-stepcode-bridge/` 根目录，可直接解压到 `~/.gemini/config/plugins/`。使用源码压缩包时，在解压目录运行 `node scripts/install.mjs install`。随后重新加载 Antigravity 插件。[发行页](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases)
 
 ### 可选环境变量
 
@@ -104,26 +73,31 @@ node scripts/install.mjs install
 | :--- | :--- |
 | `STEPCODE_BIN` | 指定 StepCode CLI 可执行文件路径（`.js`、`.cjs`、`.mjs` 入口会自动由当前 Node 启动） |
 | `STEPCODE_HOME` | 指定 StepCode 配置根目录，默认 `~/.stepcode` |
-| `STEP_API_KEY` | 当前 provider 未写入本地密钥时，作为 API 与费用接口的兜底 Bearer 凭据 |
+| `STEP_API_KEY` | 仅官方 `stepfun` 的官方来源可隐式继承。自定义来源须显式绑定密钥或命名的环境变量引用 |
 | `ANTIGRAVITY_GEMINI_DIR` | 调整 Antigravity 配置根目录，默认 `~/.gemini` |
 | `AGY_STEPCODE_DATA_DIR` | 覆盖插件运行数据目录，默认位于 `<Gemini根目录>/antigravity/sidecar_data/agy-stepcode-bridge` |
+| `AGY_STEPCODE_MAX_WORKERS` | RPC worker 并发上限，默认 6。超出上限的任务按提交顺序排队，可在排队时取消 |
+| `AGY_STEPCODE_DRAIN_GRACE_MS` | 最后一个客户端离开后，有任务运行时允许重连的宽限窗口，默认 45000 毫秒 |
+| `ANTIGRAVITY_DEVTOOLS_ACTIVE_PORT_FILE` | 指定当前宿主的 DevToolsActivePort 文件，供胶囊核验调试实例 |
 | `AGY_STEPCODE_DISABLE_CDP` | 设为 `1` 可关闭主窗口胶囊注入，仅保留右侧面板与 MCP 服务 |
 
 ---
 
 ## 顶栏胶囊与右侧面板使用说明
 
-- **顶栏悬浮胶囊**：窗口右上角胶囊的 **● 开 / ○ 关** 控制当前 Antigravity 对话是否允许调用 StepCode。任务执行中会在胶囊内实时跳秒显示当前对话的运行耗时，切换不同对话时耗时与状态立即同步切换；点击 `↻` 可强制跳过缓存刷新最新额度，点击 `×` 可隐藏当前对话的胶囊，并在右侧面板顶部随时恢复；隐藏状态按对话独立记忆，切换其他对话不受影响。
-- **右侧面板四大分区与快捷操作**：
-  - **⚡ 测试连接**（Logo 右侧小闪电）：一键检查本机 StepCode CLI 与当前对话配置的 API 端点连通性（优先验证模型列表接口或费用接口，消耗 0 Token），实时反馈模型、档位与接口毫秒级延迟，并同步刷新额度。
-  - **实时监控**：查看正在运行或最近任务的中文执行进度、工具输出、实时额度卡片（含 **↻ 刷新额度** 按钮），支持中途发送追加指令（`steer`）或中止任务；详情顶部可到底部，底部可复制回复或回到顶部，右下角悬浮栈提供全局双向跳转。
-  - **调用记录**：按对话归档查看历史调用，可展开查看提示词、完整回复与 Git 变更差异（`diffStat`）。
-  - **模型设置**：切换界面主题（高对比自动 / 纯白浅色 / 深色）、胶囊停靠位置（顶栏 / 输入栏 / 仅右侧栏）、新对话默认开关，以及当前对话的模型、思考档位、读写沙盒权限与 API 端点配置；勾选 **UI 选择优先覆盖** 后工具调用始终沿用面板选定项，点击 **同步到 config.toml** 可写回 CLI 全局默认值。
-  - **刷新**：重新拉取模型目录与最新费用额度。
+**胶囊**高 24px，按宿主槽位的实际余宽调整信息密度，可与 Codex 胶囊并排。空闲时显示开关和模型，运行时显示阶段与本地计时。低额度或额度受限时会在胶囊上提示。打开菜单可刷新额度、隐藏胶囊，用方向键选择，Esc 返回。
 
-得益于 StepCode 官方本地会话机制，Antigravity 中发起的调用在 StepCode Desktop 中也可直接同步查看与续接。
+隐藏范围有当前对话、当前草稿和所有窗口三种。新建页的「隐藏」只作用于该窗口的草稿。选择「撤销」会重放 Hub 返回的原始操作，恢复先前的可见状态和适用的停靠方式。「账户与设置」提供显式的所有窗口开关。
 
----
+右侧面板采用 36px 顶栏，在 360、400 和 460px 宽度下均可使用。顶部「更多」内可以测试连接、切换当前胶囊或查看诊断。三个标签支持左右方向键以及 Home、End。
+
+| 视图 | 常用操作 |
+| --- | --- |
+| 工作台 | 先看当前任务的回复、步骤与文件差异。展开步骤读取正文，按 hunk 查看增删、切换换行或复制原始补丁。纠偏草稿按任务保存，重试沿用原请求 ID。 |
+| 历史 | 按状态、日期、模型、预览、路径或 Job/Thread ID 查找记录。「加载更早」读取下一页。打开详情可预览最近五条消息，在原线程继续或创建分支。 |
+| 账户与设置 | 并排比较账户和额度池，切换当前服务商，迁移旧权限，设置外观和新对话默认值。「本地诊断」展示持久化、配置事务和 CDP 状态。 |
+
+轮询跟随当前视图。任务详情用 `sinceRevision` 跳过相同版本，运行时长由本地时钟更新。选择回复文字或使用中文输入法编辑时，刷新保留阅读和输入位置。
 
 ## Step 5 默认配置与读写权限
 
@@ -136,51 +110,61 @@ defaultThinkingLevel = "max"
 ```
 
 - `step-5` 与 `stepfun/step-5` 均可用于调度。模型目录优先秒读本地配置，同时在后台通过 RPC 补充完整模型元数据（若 `~/.stepcode/config.toml` 配置了外部 MCP 服务导致冷启动较慢，首次 `get_state` 最多等待 45 秒）。
-- **Gemini 智能选择与档位封顶**：在右侧面板选择「由 Gemini 智能选择」，或点击「一键智能选型」。智能选模未指定具体模型时以 `config.toml` 默认模型为兜底；智能调档默认采用 Step 5 甜点档 `high`，并受「智能调档上限」`high` / `xhigh` / `max` 约束。调用方显式传入过高档位会自动钳制，Flash 等模型不支持当前档位时自动降级到最高兼容档。
-- **同步安全**：点击「同步到 config.toml」只写入固定模型或固定档位，智能项保留 CLI 原值；模型与档位均为智能模式时不会改写文件。
-- **权限分级控制**：
-  - `ask`、`review` 及 `read-only` 沙盒模式通过 CLI 工具白名单启动，仅开启 `read,grep,find,ls` 且自动拒绝非交互式写操作审批；
-  - `code` 任务下的 `workspace-write` 与 `danger-full-access` 均按 StepCode 的 `full-access` 预设启动并自动批准执行，由 `cwd` 指定任务工作目录；
-  - 并发任务各自拥有独立的 RPC Worker，相同工作目录与权限等级的空闲 Worker 最多复用保留 3 个（空闲 20 分钟自动回收）。
+- 选择「由 Gemini 智能选择」可分别启用模型或档位的自动选择，也可点击「智能选择模型与档位」同时启用。未指定模型时沿用 `config.toml` 的默认模型。Step 5 的智能思考档位默认取 `high`，受「智能调档上限」`high` / `xhigh` / `max` 约束。Flash 等模型会采用上限内最高的兼容档位。
+- 「同步模型与档位到 CLI」将固定选项写入 `config.toml`。智能选项保留 CLI 原值。
 
----
+### 执行权限与旧配置迁移
+
+| 权限 | StepCode worker 实际行为 |
+| --- | --- |
+| `read-only`（默认） | 只启用 `read,grep,find,ls`，拒绝非交互式写操作审批。`ask` 和 `review` 始终使用这一档。 |
+| `full-access` | 允许执行命令并自动批准写操作，写入范围可以超出 `cwd`。在当前对话或新对话默认设置里明确选择。 |
+
+读取旧 `workspace-write` 配置时会标记「权限待确认」。执行 `code` 任务会返回 `SANDBOX_CONFIRMATION_REQUIRED`。在侧栏选择任一新档位可完成迁移，单次显式传入 `confirmFullAccess: true` 仅对此次旧配置任务放行。模型锁定项 `uiLockOverride` 与 `forceModel` 仅影响选模和思考档位。
+
+worker 按工作目录、权限和账户复用，复用前核对会话身份。池中最多保留三个空闲 worker，空闲二十分钟后回收。已提交的任务发生协议失联时，可从 `unknown_outcome` 的 `recovery` 查看线程，核对工作区后决定是否重试。
 
 ## API 接入与科研计划费用端点说明
 
-展开右侧面板 **模型设置 → API 与端点配置**，可填写 `provider`、API `Base URL`、模型 ID、API Key 与可选的自定义费用端点：
+在「账户与设置 → 配置服务商」填写 provider、模型 ID、Base URL 和密钥。改动模型来源（协议、主机或端口）时，原绑定未覆盖新来源会返回 `CREDENTIAL_REBIND_REQUIRED`。可为新来源重新提供密钥，或明确更新允许的来源。
 
-1. **模型调用配置存储**：保存后会原子更新 `~/.stepcode/models.json` 与选定的 CLI 默认项；填写新密钥时会同步写入 `~/.stepcode/auth.json` 对应 provider 条目（密钥框留空则保留原密钥，前端全程脱敏掩码显示）。
-2. **科研计划专属额度查询逻辑**：
-   - 凭据读取优先级：`models.json` 的 `apiKey`（支持字面值与 `$ENV_VAR` 引用）→ `auth.json` 的 `key` → 环境变量 `STEP_API_KEY`；
-   - 请求地址：优先访问显式配置的 `costApiUrl`，留空时默认请求当前 `Base URL` 同源下的 **`/desk/v2/open/cost`**（`Authorization: Bearer <API_KEY>`，8 秒超时，常规缓存 30 秒，手动点击刷新按钮直接穿透缓存）；
-   - 响应结构：解析科研计划计费接口返回的 `code: 200` 及 `data.usage_summary`（或 `data.budget_pool_usages[0]`）中的 `total`、`used`、`cost_currency`、`total_calls`、`total_tokens` 等字段，在面板中展示如 **余 90% · ¥904.08**（无限额账户显示 **Unlimited / 无限**）。
+- 模型凭据优先读取当前服务商在 `models.json` 中的绑定，其次是该服务商在 `auth.json` 中的条目。密钥框留空可保留已有绑定。写入使用带版本记录的多文件事务，失败时核对版本后回滚。启动时发现未完成事务会在诊断中提示。
+- `stepfun` 可在其模型来源下自动查询 `/desk/v2/open/cost`。自定义服务商按账户配置 `costApiUrl`，可单独绑定 `costApiKey`。跨来源发送费用凭据需要对目标来源显式同意。返回值解析 `usage_summary` 和全部 `budget_pool_usages`，常规查询缓存 30 秒。
+- `quotaStatus` 的 `ok` 可伴随真实零余额。`no_cost_endpoint`、`unbound_key`、`cross_origin_blocked`、`error` 分别表示缺少端点、未绑定密钥、跨源受阻和查询失败。这些状态的 `balance` 为 `null`。
 
-### 二次开发与提交 PR 指引
+### 二次开发与回归测试
 
-如果您使用的是**阶跃星辰订阅制套餐**或其他非科研计划专属接口，需要自行改造适配时，主要涉及以下几个模块：
-
-- [`lib/stepcode-quota.mjs`](lib/stepcode-quota.mjs)：修改默认额度请求路径（当前为 `/desk/v2/open/cost`）、鉴权请求头以及 `formatQuota()` 对订阅套餐周期/次数/余量字段的解析逻辑；
-- [`lib/stepcode-config.mjs`](lib/stepcode-config.mjs)：如需支持订阅账号的特殊认证配置结构或新增自定义配置项，可在此扩展 `~/.stepcode/models.json` / `auth.json` 读写逻辑；
-- [`lib/hub-service.mjs`](lib/hub-service.mjs)：如需调整 **⚡ 测试连接**（`testConnection`）的探测端点，可在此补充对应订阅接口的连通性校验；
-- 修改完成后请运行自检与单元测试（确保不包含任何个人 API Key、私有域名或本机路径），随后欢迎向本仓库提交 **Pull Request（PR）**：
+费用响应解析位于 `lib/stepcode-quota.mjs`，凭据与事务位于 `lib/stepcode-config.mjs`。修改后可从仓库根目录运行以下命令。
 
 ```sh
 node scripts/install.mjs doctor
 node --test tests/bridge.test.mjs
 ```
 
----
+`npm test` 使用同一个聚合入口。排查单个领域时，运行 `node --test tests/<文件名>`。
+
+| 文件名 | 覆盖范围 |
+| --- | --- |
+| `security-scope.test.mjs` | 权限迁移、草稿认领、作用域、账户绑定、额度及显隐回执 |
+| `protocol-runner.test.mjs` | 真实 stdio MCP 与鉴权 daemon、Steer、Git 前后差异、失联恢复和文件切片 |
+| `store-persistence.test.mjs` | 模型与调档、用量和费用基线、分组分页、归档预算、worker 排队与事务恢复 |
+| `cdp-capsule.test.mjs` | 回环 WebSocket 分片、调试实例发现、VM 页面与 Shadow DOM、热重载及卸载 |
+| `ui-behavior.test.mjs` | Sidecar 路由与安装清单、无头浏览器的布局、对比度、键盘和交互 |
+
+测试使用项目内的临时工作区、模拟 StepCode RPC 与回环费用端点。运行完整回归需要 Git。系统浏览器以 `--headless=new` 和独立配置目录打开回环页面，通过 `POST /report` 返回结果，退出时清理进程与配置目录。缺少系统 Chrome、Edge 或 Chromium 时，仅跳过浏览器启动项。
 
 ## MCP 工具列表（`agy-stepcode-bridge_stepcode`）
 
 | 工具 | 用法说明 |
 | :--- | :--- |
-| `stepcode_models` | 查看可用模型、支持的思考档位、当前对话开关状态（`stepcodeAccess`）、`effectiveDefaults.agentAutoModel` / `agentAutoReasoningEffort` / `maxAutoReasoningEffort` 及实时额度；传 `forceRefresh: true` 可跳过缓存刷新费用与模型 |
-| `stepcode_run` | 提交 `prompt`、`cwd`、`conversationId` 与可选 `files` 行号片段执行编码（`code`）、问答（`ask`）或审查（`review`），支持 `threadId` / `sessionKey` 会话续接 |
-| `stepcode_wait` | 传入 `jobId` 接力等待运行中任务、中途注入纠偏指令（`steer`）或中止任务（`cancel`）；前台单次最多等待 120 秒 |
-| `stepcode_read_slice` | 按行读取 UTF-8 或 UTF-16LE 大文件片段，配合 `endLine`、`hasMore` 分页读取 |
-| `stepcode_sessions` | 列出、读取、压缩（`compact`）、分支复制或关闭当前对话的 StepCode 原生会话 |
-| `stepcode_ui` | 获取右侧面板直达链接（`sidecar://agy-stepcode-bridge/panel/`）、当前对话开关与守护进程运行状态 |
+| `stepcode_models` | 默认返回对话授权、有效模型与权限等轻量信息。传 `compact: false` 获取模型目录、各账户额度及诊断，`forceRefresh: true` 可刷新目录与额度。 |
+| `stepcode_run` | 按对话提交 `prompt`，可指定 `cwd`、附件、`ask` / `review` / `code`、`threadId` 或 `sessionKey`。`waitSec: 0` 立即返回任务 ID。 |
+| `stepcode_wait` | 等待任务，或用 `steer` 与稳定的 `requestId` 追加指令。回执区分排队、已送达、重复、已结束。也可传 `cancel: true`。单次前台等待最多 120 秒。 |
+| `stepcode_read_slice` | 按工作区解析路径，读取带行号的 UTF-8 / UTF-16LE 文本。`maxBytes` 计入行号与换行，`hasMore` 指示还有内容。 |
+| `stepcode_sessions` | 列出会话、预览最近消息、读取、压缩、创建分支或关闭当前对话的线程。 |
+| `stepcode_ui` | 获取原生侧栏链接、当前对话开关、运行任务与 Hub 状态。 |
+
+任务结束时默认返回 `replyPreview`、`outputLength`、变更文件和差异统计。用同一 `conversationId` 和 `jobId` 调用 `stepcode_wait`，按需传 `includeFullOutput: true` 读取已归档正文，或传 `includeDiff: true` 读取逐文件补丁。大字段仅出现在 MCP 的 `structuredContent`，文本回执保持简短。归档预算和采集上限可能截断内容。Git 差异比较任务前后的工作树与暂存区，包含这段时间发生的外部修改，`diffAttribution` 会标明观察完整性。
 
 ---
 
@@ -218,13 +202,14 @@ agy-stepcode-cli-bridge/
 │   └── hub-client.mjs               # Control Hub 自动拉起与通信客户端
 ├── sidecars/panel/
 │   ├── sidecar.json                 # 原生右侧辅助栏声明
-│   ├── main.mjs                     # 右侧栏本地代理服务
-│   ├── overlay-client.js            # 顶栏悬浮胶囊前端（开关 + 跨对话实时计时 + 刷新额度）
-│   └── web/                         # 右侧栏控制台前端（index.html / app.js / styles.css）
+│   ├── main.mjs                     # Sidecar SDK 入口
+│   ├── routes.mjs                   # 面板静态资源和鉴权 Hub 转发路由
+│   ├── overlay-client.js            # 按窗口适配的悬浮胶囊与菜单
+│   └── web/                         # 面板入口、样式和 modules/ 内的五个视图与同步模块
 ├── rules/AGENTS.md                  # 自动注入的 StepCode 对话调度规则
 ├── skills/stepcode-bridge/SKILL.md  # StepCode 桥接技能说明
 ├── scripts/install.mjs              # 跨平台安装 / doctor 自检 / 卸载脚本
-└── tests/                           # 端到端与单元自动化测试（bridge.test.mjs / mock-step.mjs）
+└── tests/                           # 聚合入口、五套回归、模拟 CLI 和 helpers/ 测试夹具
 ```
 
 ---

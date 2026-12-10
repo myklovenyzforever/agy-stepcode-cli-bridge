@@ -7,7 +7,8 @@ const home = process.env.STEP_TEST_HOME;
 if (!home || home !== process.env.STEPCODE_HOME) throw new Error('An isolated test home is required');
 const args = process.argv.slice(2);
 const log = (op, extra) => appendFileSync(join(home, 'events.jsonl'), JSON.stringify({ pid: process.pid, op, ...extra }) + '\n');
-log('launch', { flags: args, preset: process.env.STEP_PERMISSION_PRESET, approval: process.env.STEP_APPROVAL_MODE, nonInteractive: process.env.STEP_NON_INTERACTIVE_APPROVAL });
+log('launch', { flags: args, preset: process.env.STEP_PERMISSION_PRESET, approval: process.env.STEP_APPROVAL_MODE,
+  nonInteractive: process.env.STEP_NON_INTERACTIVE_APPROVAL, hasGlobalKey: Boolean(process.env.STEP_API_KEY) });
 let session, model, level, turn, statsDelay = 0;
 const dialogs = new Map();
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\r\n');
@@ -59,6 +60,9 @@ function finish(text, reason = 'stop', failure) {
 
 async function prompt(req) {
   const message = req.message;
+  if (message.includes('[wait-for-start]')) {
+    while (!existsSync(join(home, 'accept-prompt'))) await delay(15);
+  }
   const phaseMode = message.includes('[phase]');
   const pause = (ms) => phaseMode ? delay(ms) : Promise.resolve();
   session.messages.push({ role: 'user', content: message });
@@ -107,6 +111,7 @@ async function prompt(req) {
     send({ type: 'tool_execution_end', toolName: 'edit', toolCallId: randomUUID(), result: { content: [{ type: 'text', text: 'updated' }] } });
   }
   if (message.includes('[untracked]')) writeFileSync(join(process.cwd(), 'untracked.txt'), 'x'.repeat(10_000));
+  if (message.includes('[large]')) return finish('0123456789'.repeat(6000));
   if (phaseMode) statsDelay = 120;
   finish(`完成\u2028${model.modelId} ${level}\n${message}`);
 }
@@ -118,8 +123,10 @@ async function handle(req) {
     dialogs.delete(req.id); done(req); return;
   }
   log(req.type);
+  if (req.type === process.env.STEP_TEST_TIMEOUT_COMMAND) return;
   switch (req.type) {
     case 'get_state':
+      if (turn?.message.includes('[silent]')) return;
       while (!existsSync(join(home, 'ready'))) await delay(30);
       return response(req, { sessionFile: session.file, sessionId: session.id, messageCount: session.messages.length });
     case 'get_available_models':
@@ -135,7 +142,11 @@ async function handle(req) {
     case 'compact': return response(req, { summary: 'compacted' });
     case 'clone': reset(session.messages); return response(req, { cancelled: false });
     case 'prompt': return prompt(req);
-    case 'steer': response(req); if (turn) finish(`收到 ${req.message}`); return;
+    case 'steer':
+      if (turn?.message.includes('[disconnect]')) return process.exit(0);
+      response(req);
+      if (turn && !turn.message.includes('[keep-running]')) finish(`收到 ${req.message}`);
+      return;
     case 'clear_queue': return response(req);
     case 'abort': response(req); finish('已停止', 'aborted'); return;
     case 'get_last_assistant_text': return response(req, { text: session.messages.at(-1)?.content?.[0]?.text });

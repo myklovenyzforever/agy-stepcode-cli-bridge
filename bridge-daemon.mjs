@@ -2,6 +2,9 @@
  * @fileoverview Single-leader Control Hub daemon hosting StepCodeBridgeHub, HttpBridgeServer, and CDP capsule injector.
  */
 
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { processBirth, sameOwner } from './mcp/hub-client.mjs';
 import { closeSync, existsSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -22,31 +25,44 @@ const paths = getBridgePaths(DATA_DIR);
 ensureDirSync(paths.dataDir);
 ensureDirSync(paths.clientsDir);
 
-function recoverStaleLock() {
+const identity = { pid: process.pid, instanceId: randomUUID(), bootGen: Date.now(), processBirth: await processBirth(process.pid) };
+const graceOverride = Number(process.env.AGY_STEPCODE_DRAIN_GRACE_MS ?? 45000);
+const graceMs = Number.isFinite(graceOverride) ? Math.max(0, graceOverride) : 45000;
+
+async function ownerGone(owner) {
+  if (!isProcessAlive(owner?.pid)) return true;
+  if (!owner.processBirth) return false;
+  const birth = await processBirth(owner.pid);
+  return Boolean(birth && birth !== owner.processBirth);
+}
+
+async function recoverStaleLock() {
   const guard = paths.lockFile + '.recovery.tmp';
   let fd;
   try {
     fd = openSync(guard, 'wx', 0o600);
-    writeFileSync(fd, JSON.stringify({ pid: process.pid }));
+    writeFileSync(fd, JSON.stringify(identity));
     // A second contender may already have replaced the stale lock we just observed.
     const owner = readJsonSafeSync(paths.lockFile);
     const stamp = statSync(paths.lockFile, { throwIfNoEntry: false });
-    if (!stamp || isProcessAlive(owner?.pid) || (!owner && Date.now() - stamp.mtimeMs < 2500)) return;
+    if (!stamp || (!owner && Date.now() - stamp.mtimeMs < 2500) || !(await ownerGone(owner))) return;
+    const latest = statSync(paths.lockFile, { throwIfNoEntry: false });
+    if (latest?.ino !== stamp.ino || latest?.mtimeMs !== stamp.mtimeMs) return;
     rmSync(paths.lockFile, { force: true });
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
     const stamp = statSync(guard, { throwIfNoEntry: false });
-    if (stamp && Date.now() - stamp.mtimeMs > 2500 && !isProcessAlive(readJsonSafeSync(guard)?.pid)) {
+    if (stamp && Date.now() - stamp.mtimeMs > 2500 && await ownerGone(readJsonSafeSync(guard))) {
       rmSync(guard, { force: true });
     }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+    await delay(150);
   } finally {
     if (fd !== undefined) { closeSync(fd); rmSync(guard, { force: true }); }
   }
 }
 
-function acquireLeaderLockSync() {
-  const payload = JSON.stringify({ pid: process.pid, startedAt: Date.now() });
+async function acquireLeaderLock() {
+  const payload = JSON.stringify({ ...identity, startedAt: identity.bootGen });
   for (let attempt = 0; attempt < 25; attempt++) {
     try {
       const fd = openSync(paths.lockFile, 'wx', 0o600);
@@ -59,29 +75,28 @@ function acquireLeaderLockSync() {
     } catch (err) {
       if (err?.code !== 'EEXIST') break;
       const existing = readJsonSafeSync(paths.lockFile, null);
-      if (existing?.pid && existing.pid !== process.pid && isProcessAlive(existing.pid)) {
+      if (existing?.pid && !(await ownerGone(existing))) {
         // Another live daemon owns hub.lock (maybe still warming up httpBridge); wait briefly or exit cleanly
         const lease = readJsonSafeSync(paths.leaseFile, null);
-        if (lease?.pid === existing.pid && lease?.port && lease?.token) {
+        if (sameOwner(lease, existing) && lease?.port && lease?.token) {
           console.error(`[agy-stepcode-bridge] Control Hub already running (pid=${existing.pid}, port=${lease.port}).`);
           return false;
         }
-        // Sleep synchronously ~150ms via Atomics.wait before rechecking
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+        await delay(150);
         continue;
       }
       // Guard against deleting a brand-new 0-byte 'wx' lock while its owner is writing the PID
       if (!existing) {
         try {
           if (Date.now() - statSync(paths.lockFile).mtimeMs < 2500) {
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+            await delay(150);
             continue;
           }
         } catch {
           // ignore
         }
       }
-      recoverStaleLock();
+      await recoverStaleLock();
     }
   }
   const existing = readJsonSafeSync(paths.lockFile, null);
@@ -91,11 +106,11 @@ function acquireLeaderLockSync() {
   throw new Error('Unable to acquire exclusive Hub lock.');
 }
 
-if (!acquireLeaderLockSync()) {
+if (!(await acquireLeaderLock())) {
   process.exit(0);
 }
 
-const hub = new StepCodeBridgeHub({ dataDir: DATA_DIR });
+const hub = new StepCodeBridgeHub({ dataDir: DATA_DIR, ...identity });
 let sawClientRegistration = readdirSync(paths.clientsDir).some((name) =>
   name.endsWith('.json') && isProcessAlive(readJsonSafeSync(join(paths.clientsDir, name))?.pid));
 const bootTime = Date.now();
@@ -103,17 +118,21 @@ const bootTime = Date.now();
 let cdpInjector = null;
 const httpBridge = new HttpBridgeServer({
   hub,
-  onSettingsChanged: () => {
-    void cdpInjector?.syncNow().catch(() => {});
-  },
+  onSettingsChanged: () => { cdpInjector?.settingsChanged(); },
   onClientHeartbeat: (info) => {
-    if (info?.pid) {
+    if (!Number.isSafeInteger(info?.pid) || !/^[a-z0-9_-]+$/i.test(info.role || '') || !isProcessAlive(info.pid)) return;
+    const record = readJsonSafeSync(join(paths.clientsDir, info.role + '-' + info.pid + '.json'));
+    if (record?.pid === info.pid) {
       sawClientRegistration = true;
+      hub.draining = false;
+      hub.drainDeadline = null;
+      publishLease();
     }
   },
 });
 
 cdpInjector = new CdpCapsuleInjector({ hub, httpBridge });
+hub.getCdpStatus = () => cdpInjector.getStatus();
 
 let shuttingDown = false;
 async function shutdown(code = 0) {
@@ -127,9 +146,9 @@ async function shutdown(code = 0) {
   await Promise.allSettled([httpBridge.stop(), hub.shutdown()]);
   try {
     const curLease = readJsonSafeSync(paths.leaseFile, null);
-    if (curLease?.pid === process.pid) rmSync(paths.leaseFile, { force: true });
+    if (sameOwner(curLease, identity)) rmSync(paths.leaseFile, { force: true });
     const curLock = readJsonSafeSync(paths.lockFile, null);
-    if (curLock?.pid === process.pid) rmSync(paths.lockFile, { force: true });
+    if (sameOwner(curLock, identity)) rmSync(paths.lockFile, { force: true });
   } catch {
     // ignore
   }
@@ -140,17 +159,15 @@ process.on('SIGINT', () => void shutdown(0));
 process.on('SIGTERM', () => void shutdown(0));
 
 await httpBridge.start();
-writeJsonAtomicSync(paths.leaseFile, {
-  pid: process.pid,
+function publishLease() { writeJsonAtomicSync(paths.leaseFile, {
+  ...identity, version: '2.0.0', draining: hub.draining, activeJobs: hub.runner.jobs.size, drainDeadline: hub.drainDeadline,
   port: httpBridge.port,
   token: httpBridge.token,
   url: httpBridge.baseUrl,
   startedAt: bootTime,
   updatedAt: Date.now(),
-});
-
-// Warm models/quota asynchronously in background
-void hub.warmMetadata({ force: true }).catch(() => {});
+}); }
+publishLease();
 
 // Never attach CDP capsule injection from test/temp sandboxes or when explicitly disabled
 const tmpRoot = resolve(tmpdir()).toLowerCase();
@@ -170,7 +187,7 @@ const clientWatchTimer = setInterval(() => {
     }
 
     const curLock = readJsonSafeSync(paths.lockFile, null);
-    if (curLock?.pid && curLock.pid !== process.pid && isProcessAlive(curLock.pid)) {
+    if (!sameOwner(curLock, identity)) {
       void shutdown(0);
       return;
     }
@@ -190,24 +207,17 @@ const clientWatchTimer = setInterval(() => {
       }
     }
 
-    // Refresh lease timestamp
-    writeJsonAtomicSync(paths.leaseFile, {
-      pid: process.pid,
-      port: httpBridge.port,
-      token: httpBridge.token,
-      url: httpBridge.baseUrl,
-      startedAt: bootTime,
-      updatedAt: Date.now(),
-    });
-
-    const uptimeMs = Date.now() - bootTime;
-    if ((sawClientRegistration && liveClients === 0) || (!sawClientRegistration && uptimeMs > 25_000 && liveClients === 0)) {
-      void shutdown(0);
-    }
+    const unattended = liveClients === 0 && (sawClientRegistration || Date.now() - bootTime > 25000);
+    if (unattended) {
+      if (hub.runner.jobs.size === 0) { void shutdown(0); return; }
+      if (!hub.draining) { hub.draining = true; hub.drainDeadline = Date.now() + graceMs; }
+      if (Date.now() >= hub.drainDeadline) { void shutdown(0); return; }
+    } else { hub.draining = false; hub.drainDeadline = null; }
+    publishLease();
   } catch {
     // ignore transient watch error
   }
-}, 3000);
+}, Math.max(50, Math.min(1000, Math.floor(graceMs / 4) || 50)));
 clientWatchTimer.unref?.();
 
 console.error(`[agy-stepcode-bridge] Hub listening at ${httpBridge.baseUrl}`);

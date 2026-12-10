@@ -2,8 +2,10 @@
  * @fileoverview Client helper for Sidecar and MCP processes to ensure and talk to the shared Control Hub.
  */
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { join } from 'node:path';
 import {
   ensureDirSync,
@@ -14,6 +16,57 @@ import {
   resolveBridgeDataDir,
   writeJsonAtomicSync,
 } from '../lib/paths.mjs';
+
+const exec = promisify(execFile);
+
+export async function processBirth(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-Process -Id ' + pid + ' -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()'],
+      { windowsHide: true, timeout: 2500 });
+      return stdout.trim() || null;
+    }
+    if (process.platform === 'linux') {
+      const stat = await readFile('/proc/' + pid + '/stat', 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    }
+    return (await exec('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 1500 })).stdout.trim() || null;
+  } catch { return null; }
+}
+
+export function sameOwner(a, b) {
+  return Boolean(a?.instanceId && a.bootGen != null && a.pid === b?.pid &&
+    a.instanceId === b.instanceId && a.bootGen === b.bootGen &&
+    (!a.processBirth || !b.processBirth || a.processBirth === b.processBirth));
+}
+
+export async function diagnoseOwner(lease, lock) {
+  if (!lock?.pid && !lease) return { reason: 'lease_missing' };
+  const owner = lock || lease;
+  if (!isProcessAlive(owner.pid)) return { reason: 'owner_exited' };
+  const birthDiagnosis = async (reason) => {
+    const birth = owner.processBirth && await processBirth(owner.pid);
+    return { reason: birth && birth !== owner.processBirth ? 'pid_reused' : reason };
+  };
+  if (!lease?.token || !Number.isInteger(lease.port) || lease.port < 1 || lease.port > 65535) {
+    return birthDiagnosis('owner_starting');
+  }
+  if (!lease.instanceId || lease.bootGen == null) return birthDiagnosis('legacy_owner');
+  if (!sameOwner(lease, lock)) return birthDiagnosis('lock_identity_mismatch');
+  try {
+    const res = await fetch('http://127.0.0.1:' + lease.port + '/api/ping', {
+      headers: { 'X-Bridge-Token': lease.token }, redirect: 'error', signal: AbortSignal.timeout(1200),
+    });
+    if (!res.ok) { await res.body?.cancel(); return birthDiagnosis('authentication_failed'); }
+    const ping = await res.json();
+    if (ping.ok !== true || ping.version !== '2.0.0' || ping.port !== lease.port || !sameOwner(lease, ping)) {
+      return birthDiagnosis('ping_identity_mismatch');
+    }
+    return { reason: 'owner_verified', lease, ping };
+  } catch { return birthDiagnosis('owner_unresponsive'); }
+}
 
 export class HubClient {
   constructor({ role = 'client', dataDir = resolveBridgeDataDir() } = {}) {
@@ -48,22 +101,15 @@ export class HubClient {
   }
 
   async _pingLease(lease) {
-    if (!lease?.port || !lease?.token || !lease?.pid) return null;
-    if (!isProcessAlive(lease.pid)) return null;
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 1200);
-      t.unref?.();
-      const res = await fetch(`http://127.0.0.1:${lease.port}/api/ping`, {
-        headers: { 'X-Bridge-Token': lease.token },
-        signal: ctrl.signal,
-      });
-      clearTimeout(t);
-      if (!res.ok) return null;
-      return lease;
-    } catch {
-      return null;
+    this.ownerDiagnosis = await diagnoseOwner(lease, readJsonSafeSync(this.paths.lockFile));
+    if (this.ownerDiagnosis.reason !== 'owner_verified') return null;
+    if (this.ownerDiagnosis.ping.draining && existsSync(this.clientFile)) {
+      const response = await fetch('http://127.0.0.1:' + lease.port + '/api/client-heartbeat', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Bridge-Token': lease.token }, redirect: 'error',
+        body: JSON.stringify({ pid: process.pid, role: this.role }), signal: AbortSignal.timeout(1200) });
+      await response.body?.cancel();
     }
+    return lease;
   }
 
   async ensureHub() {
@@ -84,7 +130,7 @@ export class HubClient {
     if (recheck) return recheck;
 
     const lock = readJsonSafeSync(this.paths.lockFile, null);
-    const daemonAlreadyStarting = lock?.pid && isProcessAlive(lock.pid);
+    const daemonAlreadyStarting = lock?.pid && isProcessAlive(lock.pid) && this.ownerDiagnosis?.reason !== 'pid_reused';
     if (!daemonAlreadyStarting) {
       const daemonPath = join(PLUGIN_ROOT, 'bridge-daemon.mjs');
       const child = spawn(process.execPath, [daemonPath], {
@@ -105,7 +151,8 @@ export class HubClient {
       const lease = await this._pingLease(readJsonSafeSync(this.paths.leaseFile, null));
       if (lease) return lease;
     }
-    throw new Error('Timed out waiting for AGY-StepCode-Bridge Control Hub to start.');
+    const reason = this.ownerDiagnosis?.reason || 'lease_missing';
+    throw Object.assign(new Error('Control Hub 无法确认所有者（' + reason + '）。'), { errorCode: 'HUB_OWNER_UNAVAILABLE', details: { reason }, statusCode: 503 });
   }
 
   async callApi(path, { method = 'GET', body = undefined, timeoutMs = 150_000 } = {}) {
@@ -115,7 +162,7 @@ export class HubClient {
     timer.unref?.();
     try {
       const res = await fetch(`http://127.0.0.1:${lease.port}${path}`, {
-        method,
+        method, redirect: 'error',
         headers: {
           'X-Bridge-Token': lease.token,
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -126,7 +173,7 @@ export class HubClient {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const err = new Error(data?.error || `HTTP ${res.status}`);
-        err.statusCode = res.status;
+        Object.assign(err, { statusCode: res.status, errorCode: data.errorCode, details: data.details });
         throw err;
       }
       return data;

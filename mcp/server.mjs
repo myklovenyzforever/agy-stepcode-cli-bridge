@@ -7,17 +7,21 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '1.6.1',
+  version: '2.0.0',
 };
+
+const origin = { windowId: { type: 'string' }, draftId: { type: 'string' }, cwd: { type: 'string' } };
+const detail = { includeFullOutput: { type: 'boolean' }, includeDiff: { type: 'boolean' } };
 
 const TOOLS = [
   {
     name: 'stepcode_models',
     description:
-      'List locally available StepFun StepCode models, supported reasoning efforts, current UI-selected defaults, per-conversation StepCode ON/OFF switch status, ~/.stepcode/config.toml defaults, and provider cost and remaining budget. effectiveDefaults includes agentAutoModel, agentAutoReasoningEffort, and maxAutoReasoningEffort so the agent can honor Gemini smart model/effort selection and its cap.',
+      'Check authorization and effective defaults. Request compact=false or forceRefresh=true for the full catalog and provider quotas.',
     inputSchema: {
       type: 'object',
       properties: {
+        ...origin, compact: { type: 'boolean' }, pendingToken: { type: 'string' },
         forceRefresh: {
           type: 'boolean',
           description: 'Set true to refresh the local catalog and fetch current provider cost/quota.',
@@ -37,6 +41,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        ...origin, ...detail, confirmFullAccess: { type: 'boolean', description: 'One-run confirmation for legacy workspace-write. Full access permits commands and writes beyond cwd.' },
         prompt: {
           type: 'string',
           minLength: 1,
@@ -85,7 +90,7 @@ const TOOLS = [
         },
         sandbox: {
           type: 'string',
-          enum: [...SANDBOX_MODES],
+          enum: [...SANDBOX_MODES, 'danger-full-access'],
           description: 'Optional sandbox policy. Omit to follow the Floating Capsule / Workbench selection.',
         },
         forceModel: {
@@ -111,6 +116,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         conversationId: { type: 'string' },
+        ...origin, ...detail, requestId: { type: 'string', maxLength: 128 },
         jobId: { type: 'string', minLength: 1 },
         waitSec: {
           type: 'integer',
@@ -139,9 +145,10 @@ const TOOLS = [
       type: 'object',
       properties: {
         conversationId: { type: 'string' },
+        ...origin, previewLimit: { type: 'integer', minimum: 1, maximum: 100 },
         action: {
           type: 'string',
-          enum: ['list', 'read', 'compact', 'fork', 'close'],
+          enum: ['list', 'preview', 'read', 'compact', 'fork', 'close'],
           default: 'list',
         },
         threadId: { type: 'string' },
@@ -160,6 +167,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         conversationId: { type: 'string' },
+        ...origin, threadId: { type: 'string' }, maxBytes: { type: 'integer', minimum: 0, maximum: 49152 },
         path: { type: 'string', minLength: 1 },
         startLine: { type: 'integer', minimum: 1, default: 1 },
         endLine: { type: 'integer', minimum: 1 },
@@ -171,10 +179,11 @@ const TOOLS = [
   {
     name: 'stepcode_ui',
     description:
-      'Get the AGY-StepCode-Bridge Right Sidecar Panel link, per-conversation StepCode ON/OFF switch status, and active floating capsule / configuration status.',
+      'Get the panel link, current conversation access and active job summaries.',
     inputSchema: {
       type: 'object',
       properties: {
+        ...origin,
         conversationId: {
           type: 'string',
           description: 'Optional current Antigravity Conversation ID to inspect its switch state.',
@@ -191,21 +200,26 @@ const hubClient = new HubClient({ role: 'mcp' });
 void hubClient.ensureHub().catch(() => {});
 
 function writeResponse(payload) {
-  process.stdout.write(JSON.stringify(payload) + '\n');
+  process.stdout.write(JSON.stringify(payload).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n');
 }
 
 function toolOk(data) {
-  const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  let text;
+  if (data.jobId && data.status !== 'running') text = [data.header, data.replyPreview, data.diffStat, data.error].filter(Boolean).join('\n');
+  else if (data.models || data.messages || data.content) text = data.models ? 'Models: ' + data.models.length :
+    data.messages ? 'Thread messages: ' + data.messages.length : data.content;
+  else text = JSON.stringify(data);
   return {
     content: [{ type: 'text', text }],
     structuredContent: typeof data === 'object' && data !== null ? data : { result: data },
   };
 }
 
-function toolErr(message) {
+function toolErr(err) {
   return {
     isError: true,
-    content: [{ type: 'text', text: `Error: ${message}` }],
+    content: [{ type: 'text', text: [err.errorCode, err.message].filter(Boolean).join(' · ') }],
+    structuredContent: { ok: false, error: err.message, errorCode: err.errorCode || 'REQUEST_FAILED', details: err.details },
   };
 }
 
@@ -213,10 +227,11 @@ async function handleToolCall(name, args = {}) {
   switch (name) {
     case 'stepcode_models': {
       const qs = new URLSearchParams();
-      if (args?.forceRefresh) qs.set('force', '1');
-      if (args?.conversationId) qs.set('conversationId', String(args.conversationId));
+      for (const k of ['conversationId', 'windowId', 'draftId', 'pendingToken', 'cwd']) if (args[k] !== undefined) qs.set(k, String(args[k] ?? ''));
+      const compact = args.compact ?? !args.forceRefresh;
+      if (args.forceRefresh) qs.set('force', '1');
       const suffix = qs.toString() ? `?${qs.toString()}` : '';
-      return hubClient.callApi(`/api/models${suffix}`, { method: 'GET', timeoutMs: 25_000 });
+      return hubClient.callApi((compact ? '/api/capability' : '/api/models') + suffix, { method: 'GET', timeoutMs: 25_000 });
     }
     case 'stepcode_run': {
       return hubClient.callApi('/api/run', { method: 'POST', body: args, timeoutMs: 145_000 });
@@ -234,7 +249,7 @@ async function handleToolCall(name, args = {}) {
       const lease = await hubClient.ensureHub();
       const cid = args?.conversationId ? String(args.conversationId).trim() : '';
       const qs = new URLSearchParams({ limit: '10', view: 'monitor' });
-      if (cid) qs.set('conversationId', cid);
+      for (const k of ['conversationId', 'windowId', 'draftId', 'cwd']) if (args[k] !== undefined) qs.set(k, String(args[k] ?? ''));
       const state = await hubClient.callApi(`/api/state?${qs.toString()}`, { method: 'GET', timeoutMs: 15_000 });
       const allActiveJobs = Array.isArray(state.activeJobs) ? state.activeJobs : [];
       const activeJobs = cid ? allActiveJobs.filter((job) => job.conversationId === cid) : allActiveJobs;
@@ -245,7 +260,7 @@ async function handleToolCall(name, args = {}) {
         settings: state.settings,
         effectiveDefaults: state.effectiveDefaults,
         activeJobs,
-        otherActiveJobsCount: cid ? allActiveJobs.length - activeJobs.length : 0,
+        otherActiveJobsCount: state.otherWindowActiveCount,
         quota: state.quota,
       };
     }
@@ -300,7 +315,7 @@ async function handleJsonRpc(msg) {
         const res = await handleToolCall(toolName, toolArgs);
         if (hasId) writeResponse({ jsonrpc: '2.0', id, result: toolOk(res) });
       } catch (err) {
-        if (hasId) writeResponse({ jsonrpc: '2.0', id, result: toolErr(err?.message || String(err)) });
+        if (hasId) writeResponse({ jsonrpc: '2.0', id, result: toolErr(err) });
       }
       return;
     }

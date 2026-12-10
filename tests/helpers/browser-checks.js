@@ -1,0 +1,334 @@
+/** Browser half of the loopback release test. All actions target the shipped panel inside this iframe. */
+const frame = document.querySelector('#panel');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const widths = [360, 400, 460], result = { layouts: 0, widths };
+let stage = 'panel startup';
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+async function wait(read, label, timeout = 3200) {
+  const deadline = performance.now() + timeout;
+  do {
+    const value = await read();
+    if (value) return value;
+    await delay(16);
+  } while (performance.now() < deadline);
+  throw new Error('Timed out waiting for ' + label);
+}
+const doc = () => frame.contentDocument;
+const q = selector => doc().querySelector(selector);
+const qa = selector => [...doc().querySelectorAll(selector)];
+const visible = node => Boolean(node?.checkVisibility() && node.getClientRects().length);
+const observations = () => fetch('/observations', { cache: 'no-store' }).then(r => r.json());
+const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const control = action => post('/control', { action });
+const clockRefresh = () => doc().dispatchEvent(new Event('visibilitychange'));
+function input(node, value) {
+  node.value = value;
+  node.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function press(node, key, extra = {}) {
+  node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...extra }));
+}
+async function tab(name) {
+  const selected = q('#tab-' + name);
+  selected.click();
+  await wait(() => selected.getAttribute('aria-selected') === 'true' && !q('#' + name).inert, name + ' view');
+}
+async function pick(id) {
+  const picker = q('.task-picker select');
+  picker.value = id;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await wait(() => q('#workbench .job-meta .metadata')?.textContent.includes(id), 'selected job ' + id);
+}
+const jobCalls = async () => (await observations()).calls.filter(c => c.path === '/api/job');
+const afterPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+async function layoutAndTabs() {
+  stage = 'narrow-pane geometry and tab keyboard controls';
+  const names = ['workbench', 'history', 'settings'];
+  for (const width of widths) {
+    frame.style.width = width + 'px';
+    await afterPaint();
+    for (const name of names) {
+      await tab(name);
+      if (name === 'history') await wait(() => q('.history-row'), 'history content');
+      if (name === 'settings') await wait(() => q('.account'), 'account content');
+      const root = doc().documentElement;
+      check(frame.contentWindow.innerWidth === width, 'incorrect test viewport');
+      check(root.scrollWidth <= root.clientWidth && doc().body.scrollWidth <= root.clientWidth, name + ' overflows at ' + width);
+      check(q('.topbar').getBoundingClientRect().height === 36, 'header height at ' + width);
+      const visibleText = qa('body *').filter(n => visible(n) && [...n.childNodes].some(c => c.nodeType === 3 && c.textContent.trim()));
+      const small = visibleText.find(n => parseFloat(getComputedStyle(n).fontSize) < 12);
+      check(!small, 'text below 12px in ' + (small?.className || small?.tagName));
+      if (name === 'workbench') {
+        const task = q('.active-task'), config = q('.config-strip');
+        check(task.getBoundingClientRect().top < config.getBoundingClientRect().top, 'task must precede configuration');
+        check(!config.open, 'secondary configuration starts collapsed');
+      }
+      result.layouts++;
+    }
+  }
+  for (const [key, expected] of [['Home', 'workbench'], ['ArrowLeft', 'settings'], ['ArrowRight', 'workbench'], ['End', 'settings']]) {
+    press(q('[role=tab][aria-selected=true]'), key);
+    const selected = q('[role=tab][aria-selected=true]');
+    check(selected.id === 'tab-' + expected && doc().activeElement === selected && selected.tabIndex === 0, key + ' roving focus');
+    check(qa('[role=tab]').filter(t => t.tabIndex === 0).length === 1 && visible(q('#' + expected)), key + ' panel visibility');
+  }
+}
+
+function contrast(element) {
+  const style = getComputedStyle(element);
+  const luminance = color => {
+    const rgb = color.match(/[\d.]+/g).slice(0, 3).map(v => Number(v) / 255)
+      .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+    return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+  };
+  const colors = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => a - b);
+  return (colors[1] + .05) / (colors[0] + .05);
+}
+async function accountsAndTheme() {
+  stage = 'account comparison, sandbox migration and computed contrast';
+  await tab('settings');
+  const account = q('.account[data-key=step]'), selected = account.querySelector('button.primary');
+  const first = q('.account[data-key=stepfun]');
+  check(first.getBoundingClientRect().top === account.getBoundingClientRect().top, 'two accounts side by side');
+  check(account.querySelector('.balance').textContent === '81 CNY' && first.querySelector('.balance').textContent === '0 CNY', 'distinct account balances');
+  check(account.querySelectorAll('li').length === 2 && selected.textContent === '用于本对话', 'pools and local account action');
+  const start = (await observations()).calls.length;
+  await tab('settings');
+  await wait(async () => (await observations()).calls.slice(start).some(c => c.path === '/api/state' && c.query.view === 'settings'), 'settings poll');
+  const polled = (await observations()).calls.slice(start);
+  check(!polled.some(c => c.path === '/api/history' || c.query.view === 'settings' && c.hasHistory), 'settings fetched history');
+  const migration = q('.current-policy .migration');
+  check(visible(migration) && q('.current-policy select').disabled, 'legacy sandbox requires a choice');
+  migration.querySelector('.actions button').click();
+  await wait(() => migration.hidden && !q('.current-policy select').disabled, 'legacy migration');
+  check((await observations()).sandbox === 'read-only' && !(await observations()).legacy, 'persisted sandbox choice');
+  selected.click();
+  await wait(() => account.querySelector('.provider-id').textContent.includes('当前'), 'conversation-only provider');
+  check((await observations()).defaultProvider === 'stepfun', 'conversation switch changed CLI defaults');
+  account.querySelector('.account-actions button:last-child').click();
+  await wait(async () => (await observations()).defaultProvider === 'step', 'explicit CLI opt-in');
+
+  const theme = q('[name=uiTheme]');
+  theme.closest('details').open = true;
+  async function changeTheme(value) {
+    theme.value = value;
+    theme.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(() => (doc().documentElement.dataset.theme || 'auto') === value, 'theme ' + value);
+  }
+  await changeTheme('dark');
+  result.normal = contrast(selected);
+  // DOM-generated mouse events cannot activate :hover. Add a class alias to each actual
+  // hover selector in place, preserving its cascade and specificity without copying colors.
+  const rules = [...doc().styleSheets].flatMap(s => [...s.cssRules]).filter(r => r.selectorText?.includes(':hover'));
+  const selectors = rules.map(r => r.selectorText);
+  try {
+    rules.forEach((r, i) => { r.selectorText += ',' + selectors[i].replaceAll(':hover', '.fixture-hover'); });
+    selected.classList.add('fixture-hover');
+    result.hover = contrast(selected);
+  } finally {
+    selected.classList.remove('fixture-hover');
+    rules.forEach((r, i) => { r.selectorText = selectors[i]; });
+  }
+  check(result.normal >= 6.5 && result.hover >= 8, 'dark primary contrast ' + [result.normal, result.hover]);
+  const colors = () => [q('#access'), first.querySelector('.balance'), q('.notice.warning')]
+    .map(node => getComputedStyle(node).color);
+  await changeTheme('light');
+  const manual = colors();
+  doc().documentElement.style.setProperty('--background', '#fafafa');
+  await changeTheme('auto');
+  check(doc().documentElement.dataset.hostScheme === 'light', 'automatic light host');
+  check(JSON.stringify(colors()) === JSON.stringify(manual), 'light status foreground parity');
+}
+
+async function reader(a, rawPatch) {
+  stage = 'Markdown, hunk copy, lazy steps and revision cache';
+  await tab('workbench');
+  await pick(a);
+  const reply = q('#workbench .reply');
+  await wait(() => reply.querySelector('table'), 'full Markdown');
+  check(reply.querySelector('h1').textContent === 'Result' && reply.querySelector('strong').textContent === 'strong', 'Markdown heading and strong');
+  check(reply.querySelector('em') && reply.querySelector('li') && reply.querySelector('pre code').textContent === '  sample()', 'Markdown structure');
+  check(!reply.querySelector('script, img, [onerror]') && reply.textContent.includes('<script'), 'raw markup must stay text');
+  check(reply.querySelectorAll('a').length === 1 && reply.querySelector('a').getAttribute('href') === 'https://example.invalid/', 'URL scheme filtering');
+  let clipboard;
+  Object.defineProperty(frame.contentWindow.navigator, 'clipboard', { configurable: true, value: { async writeText(value) { clipboard = value; } } });
+  const file = await wait(() => q('#workbench .file-diff'), 'full job diff');
+  file.open = true;
+  await wait(() => q('#workbench .patch'), 'lazy diff');
+  const patch = q('#workbench .patch'), wrap = patch.querySelector('[aria-pressed]');
+  check(patch.querySelectorAll('section.diff-hunk').length === 2 && patch.querySelectorAll('ins').length === 2 && patch.querySelectorAll('del').length === 2, 'hunk and change structure');
+  check(getComputedStyle(patch.querySelector('ins')).whiteSpace === 'pre-wrap', 'wrapped by default');
+  wrap.click();
+  check(wrap.getAttribute('aria-pressed') === 'false' && getComputedStyle(patch.querySelector('ins')).whiteSpace === 'pre', 'raw patch layout');
+  patch.querySelector('.patch-tools button:last-child').click();
+  await wait(() => clipboard === rawPatch, 'verbatim CRLF clipboard payload');
+  const step = qa('#workbench details.step').find(n => n.firstElementChild.textContent === 'fixture step');
+  const reads = async () => (await jobCalls()).filter(c => c.query.id === a && c.query.stepIndex === step.dataset.index);
+  check(step && (await reads()).length === 0, 'eager step body request');
+  step.open = true;
+  await wait(() => step.querySelector('pre')?.textContent === 'verbatim step body', 'first step fetch');
+  step.open = false; await afterPaint(); step.open = true; await afterPaint();
+  check((await reads()).length === 1, 'cached step was fetched twice');
+
+  const heading = reply.querySelector('h1'), selection = doc().getSelection(), range = doc().createRange();
+  range.selectNodeContents(heading);
+  selection.removeAllRanges(); selection.addRange(range);
+  await control('revise'); clockRefresh();
+  await wait(async () => (await reads()).length === 2, 'new revision invalidates step cache');
+  check(selection.toString() === 'Result' && reply.querySelector('h1') === heading && !reply.textContent.includes('Updated reply'), 'selection survived revision');
+  selection.removeAllRanges();
+  await wait(() => reply.textContent.includes('Updated reply'), 'deferred reply update');
+  const before = reply.firstElementChild, count = (await jobCalls()).length;
+  clockRefresh();
+  await wait(async () => (await jobCalls()).slice(count).some(c => c.query.sinceRevision && c.unchanged), 'sinceRevision unchanged receipt');
+  check(reply.firstElementChild === before, 'unchanged poll replaced the reply DOM');
+  const elapsed = q('#workbench .elapsed');
+  await control('hold-state');
+  try {
+    const start = elapsed.textContent;
+    await wait(() => elapsed.textContent !== start, 'local one-second clock', 2100);
+  } finally { await control('resume-state'); }
+}
+
+async function steer(a, b) {
+  stage = 'per-job Steer drafts, focus, selection, IME and delivery receipts';
+  const area = q('#workbench .steer textarea'), send = q('#workbench .steer button'), badge = q('#workbench .delivery');
+  const fill = text => { area.focus(); input(area, text); };
+  fill('retry draft'); area.setSelectionRange(2, 7);
+  area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  const old = (await jobCalls()).length;
+  clockRefresh();
+  await wait(async () => (await jobCalls()).length > old, 'poll during IME');
+  check(doc().activeElement === area && area.value === 'retry draft' && area.selectionStart === 2 && area.selectionEnd === 7, 'poll disturbed composing field');
+  press(area, 'Enter', { ctrlKey: true });
+  area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  check(!(await observations()).calls.some(c => c.path === '/api/steer'), 'IME submit sent a request');
+  await pick(b); check(area.value === '', 'draft leaked to second job');
+  fill('queued draft'); await pick(a); check(area.value === 'retry draft', 'lost first draft');
+  await pick(b); check(area.value === 'queued draft', 'lost second draft');
+  send.click(); await wait(() => badge.textContent === '待任务启动', 'queued badge');
+  await control('open-worker');
+  await pick(a);
+  send.click();
+  await wait(() => !send.disabled && q('#toast-message').textContent.includes('可重试'), 'lost receipt');
+  check(area.value === 'retry draft', 'lost receipt erased draft');
+  send.click(); await wait(() => badge.textContent === '已去重', 'duplicate badge');
+  const attempts = (await observations()).calls.filter(c => c.body?.steer === 'retry draft');
+  check(attempts.length === 2 && attempts[0].body.requestId && attempts[0].body.requestId === attempts[1].body.requestId, 'retry changed requestId');
+  fill('new instruction'); press(area, 'Enter', { ctrlKey: true });
+  await wait(() => badge.textContent === '已送达', 'delivered badge');
+  fill('end before delivery'); send.click();
+  await wait(() => badge.textContent === '任务已结束' && area.readOnly, 'ended badge');
+}
+
+async function history() {
+  stage = 'history cursor, inline previews, Fork and Continue';
+  await tab('history');
+  await wait(() => !q('.older').disabled && visible(q('.older')), 'older records button');
+  check(qa('.history-row').length === 25, 'initial page size');
+  q('.older').click();
+  await wait(() => qa('.history-row').length > 25, 'second page');
+  const rows = qa('.history-row');
+  check(new Set(rows.map(n => n.dataset.key)).size === rows.length, 'duplicate cursor records');
+  const pageCalls = (await observations()).calls.filter(c => c.path === '/api/history');
+  check(pageCalls.some(c => c.query.cursor && c.query.conversationId === 'pane'), 'page missing scoped cursor');
+  q('[data-key="history-00"]').click();
+  await wait(() => q('.history-drawer').open && q('.thread-preview code') && !q('.fork').disabled, 'inline preview');
+  check(qa('.thread-preview .message').length === 5 && q('.thread-preview code').textContent === '  value', 'five-message formatted preview');
+  q('.fork').click();
+  await wait(() => !q('.drawer-id').textContent.includes('history-thread') && !q('.continue').disabled, 'new fork');
+  const forkId = q('.drawer-id').textContent;
+  q('.continue').click();
+  const next = q('.continue-form textarea');
+  check(visible(next) && doc().activeElement === next, 'inline Continue focus');
+  input(next, 'continue fixture');
+  q('.continue-form').requestSubmit();
+  await wait(async () => (await observations()).calls.some(c => c.path === '/api/run' && c.body?.threadId === forkId), 'Continue bound to fork');
+  await wait(() => q('#tab-workbench').getAttribute('aria-selected') === 'true', 'return to continued job');
+}
+
+async function hideUndo() {
+  stage = 'scoped capsule hide and verbatim Undo from the panel';
+  async function roundtrip(scope, openMenu = true) {
+    const prior = (await observations()).calls.filter(c => c.path === '/api/capsule-visibility').length;
+    if (openMenu) q('#more').click();
+    q('#toggle-capsule').click();
+    await wait(() => visible(q('#undo')), 'Undo receipt');
+    q('#undo').click();
+    const recent = await wait(async () => {
+      const calls = (await observations()).calls.filter(c => c.path === '/api/capsule-visibility').slice(prior);
+      return calls.length === 2 && calls;
+    }, 'Undo replay');
+    check(recent[0].body.scope === scope && !recent[0].body.visible, 'wrong hiding scope');
+    check(JSON.stringify(recent[1].body) === JSON.stringify(recent[0].undoPayload), 'Undo altered Hub payload');
+    check((await observations()).overlayEnabled, 'local hide changed global overlay');
+  }
+  await roundtrip('conversation');
+  frame.src = '/?conversationId=&windowId=blank&draftId=own-draft';
+  await wait(() => q('#conversation-title')?.textContent === '新建对话' && !q('#toggle-capsule').disabled, 'blank panel scope');
+  await roundtrip('draft');
+}
+
+async function realCapsule() {
+  stage = 'actual capsule slot geometry, brand, keyboard focus and clamped fallback';
+  frame.style.width = '600px';
+  frame.src = '/new';
+  await wait(() => q('[data-testid=title-menu-bar]'), 'loopback host');
+  const win = frame.contentWindow;
+  const svg = await (await fetch('/logo.svg')).text();
+  win.__AGYStepCodeBridgeConfig = { brandSvg: svg, windowId: 'real-layout' };
+  const script = doc().createElement('script');
+  script.src = '/overlay.js';
+  doc().body.append(script);
+  const host = await wait(() => q('#agy-stepcode-bridge-capsule'), 'mount real capsule');
+  const shadow = host.shadowRoot, root = shadow.getElementById('root'), bar = q('[data-testid=title-menu-bar]'), peer = q('#agy-codex-bridge-capsule');
+  const svgNode = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+  check(shadow.querySelector('.brand-icon svg').isEqualNode(doc().importNode(svgNode, true)), 'brand DOM differs from source asset');
+  const width = win.innerWidth;
+  for (const [size, density] of [[490, 'wide'], [300, 'compact'], [236, 'tight']]) {
+    bar.style.width = size + 'px';
+    await wait(() => root.dataset.density === density, 'slot density ' + density);
+    const box = host.getBoundingClientRect(), neighbor = peer.getBoundingClientRect();
+    check(win.innerWidth === width && box.height === 24 && box.right <= neighbor.left && neighbor.right <= bar.getBoundingClientRect().right + 1, 'overlapping capsules or incorrect height');
+  }
+  const trigger = shadow.getElementById('cap-menu-button');
+  press(trigger, 'ArrowDown');
+  check(shadow.activeElement.id === 'cap-refresh', 'shadow menu focus');
+  press(shadow.activeElement, 'ArrowDown');
+  check(shadow.activeElement.id === 'cap-hide', 'shadow menu roving focus');
+  press(shadow.activeElement, 'Escape');
+  check(shadow.activeElement === trigger && trigger.getAttribute('aria-expanded') === 'false', 'shadow Escape did not restore focus');
+  bar.remove();
+  await wait(() => host.dataset.dock === 'fixed', 'fixed fallback');
+  const box = host.getBoundingClientRect();
+  check(box.left >= 8 && box.right <= width - 8 && box.height === 24, 'unclamped fallback');
+  win.__AGYStepCodeBridgeOverlay.dispose();
+  win.__AGYStepCodeBridgeConfig = { windowId: 'standalone' };
+  const standalone = doc().createElement('script');
+  standalone.src = '/overlay.js';
+  doc().body.append(standalone);
+  await wait(() => {
+    const logo = q('#agy-stepcode-bridge-capsule')?.shadowRoot.querySelector('.brand-icon img');
+    return logo?.naturalWidth > 0 && new URL(logo.currentSrc).pathname === '/logo.svg';
+  }, 'standalone capsule loads the same logo asset');
+  win.__AGYStepCodeBridgeOverlay.dispose();
+}
+
+try {
+  await wait(() => q('#access') && !q('#access').disabled, 'initial Hub response');
+  const { a, b, patch } = await observations();
+  await layoutAndTabs();
+  await accountsAndTheme();
+  await reader(a, patch);
+  await steer(a, b);
+  await history();
+  await hideUndo();
+  await realCapsule();
+  await post('/report', { ok: true, ...result, browser: navigator.userAgent.match(/(?:HeadlessChrome|Chrome)\/([\d.]+)/)?.[1] });
+} catch (error) {
+  await post('/report', { ok: false, stage, error: String(error.message), ...result });
+}

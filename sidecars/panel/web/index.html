@@ -1,17 +1,43 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <title>AGY-StepCode-Bridge</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>StepCode Bridge</title>
+  <link rel="stylesheet" href="/styles.css">
   <!--AGY_BRIDGE_BOOT-->
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <div class="loading">正在连接 StepCode Bridge...</div>
+  <header class="topbar">
+    <img src="/logo.svg" width="20" height="20" alt="">
+    <h1 id="conversation-title">StepCode Bridge</h1>
+    <button id="access" type="button" role="switch" aria-label="当前对话 StepCode" aria-checked="false" disabled>
+      <span class="switch-track" aria-hidden="true"></span><span id="access-label">OFF</span>
+    </button>
+    <button id="cancel-arm" type="button" class="quiet" hidden>取消</button>
+    <button id="more" type="button" class="quiet" popovertarget="more-actions" aria-controls="more-actions">更多 ▾</button>
+    <div popover="auto" id="more-actions" class="popover">
+      <button type="button" id="test-connection">测试连接</button>
+      <button type="button" id="toggle-capsule" disabled>隐藏当前对话胶囊</button>
+      <button type="button" id="quick-diagnostics">本地诊断</button>
+    </div>
+  </header>
+  <nav role="tablist" aria-label="StepCode 面板" class="tabs">
+    <button type="button" role="tab" id="tab-workbench" aria-controls="workbench" aria-selected="true" tabindex="0">工作台</button>
+    <button type="button" role="tab" id="tab-history" aria-controls="history" aria-selected="false" tabindex="-1">历史</button>
+    <button type="button" role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1">账户与设置</button>
+  </nav>
+  <div id="offline" role="status" class="notice warning" hidden></div>
+  <main>
+    <section role="tabpanel" id="workbench" aria-labelledby="tab-workbench" tabindex="0"></section>
+    <section role="tabpanel" id="history" aria-labelledby="tab-history" tabindex="0" hidden></section>
+    <section role="tabpanel" id="settings" aria-labelledby="tab-settings" tabindex="0" hidden></section>
+  </main>
+  <div id="toast" class="toast" hidden>
+    <span role="status" id="toast-message"></span>
+    <button type="button" id="undo" hidden>撤销</button>
   </div>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

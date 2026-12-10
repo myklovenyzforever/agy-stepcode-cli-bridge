@@ -12,9 +12,16 @@ const required = [
   '.gitignore', 'LICENSE', 'CHANGELOG.md', 'README.md', 'package.json', 'plugin.json', 'mcp_config.json', 'assets/logo.svg',
   'bridge-daemon.mjs', 'lib/paths.mjs', 'lib/store.mjs', 'lib/stepcode-client.mjs', 'lib/stepcode-config.mjs',
   'lib/stepcode-quota.mjs', 'lib/job-runner.mjs', 'lib/hub-service.mjs', 'lib/http-bridge.mjs', 'lib/file-tools.mjs',
-  'lib/cdp-injector.mjs', 'lib/cdp-socket.mjs', 'mcp/hub-client.mjs', 'mcp/server.mjs', 'sidecars/panel/sidecar.json', 'sidecars/panel/main.mjs',
+  'lib/cdp-injector.mjs', 'lib/cdp-socket.mjs', 'mcp/hub-client.mjs', 'mcp/server.mjs', 'sidecars/panel/sidecar.json',
+  'sidecars/panel/main.mjs', 'sidecars/panel/routes.mjs',
   'sidecars/panel/overlay-client.js', 'sidecars/panel/web/index.html', 'sidecars/panel/web/app.js', 'sidecars/panel/web/styles.css',
+  'sidecars/panel/web/modules/state-sync.js', 'sidecars/panel/web/modules/markdown-diff.js',
+  'sidecars/panel/web/modules/job-inspector.js', 'sidecars/panel/web/modules/accounts-settings.js',
+  'sidecars/panel/web/modules/history-threads.js',
   'rules/AGENTS.md', 'skills/stepcode-bridge/SKILL.md', 'scripts/install.mjs', 'tests/bridge.test.mjs', 'tests/mock-step.mjs',
+  'tests/security-scope.test.mjs', 'tests/protocol-runner.test.mjs', 'tests/store-persistence.test.mjs',
+  'tests/cdp-capsule.test.mjs', 'tests/ui-behavior.test.mjs', 'tests/helpers/fixtures.mjs', 'tests/helpers/panel.mjs',
+  'tests/helpers/capsule-dom.mjs', 'tests/helpers/debugger.mjs', 'tests/helpers/browser.mjs', 'tests/helpers/browser-checks.js',
 ];
 
 function* scripts(dir) {
