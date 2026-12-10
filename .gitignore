@@ -8,4 +8,5 @@ Thumbs.db
 coverage/
 .vscode/
 .idea/
+.playwright-mcp/
 rules/*.local.md

@@ -2,6 +2,14 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.2.0] - 2026-12-10
+
+### 里程碑汇总与文档发布整理
+- **顶栏悬浮胶囊定型（固定自然宽度、无折叠菜单）**：固定展示「开关（开/关）」「Logo」「模型」「思考档位」「常驻额度百分比（点击整块直接刷新额度）」；运行中自动显示「当前任务执行时长」与实时「输出速度（t/s）」，空闲时隐藏时长与速度，彻底消除顶栏窄空间压扁折叠问题。
+- **右侧面板体验定型（单一经典脚本、窄栏零溢出）**：以单一经典 `/app.js` 打包输出确保 Antigravity 原生 Sidecar 零白屏；顶栏 Logo 右侧并排直达「测试连接」「显隐胶囊」「本地诊断」三键；工作台模型与权限配置置顶展开；关键步骤配 13×13 单色 SVG 图标与时间线导轨；右下角配纯箭头到顶/到底悬浮按钮；历史记录按对话分组折叠；界面文案统一为「按需分配」。
+- **后端可靠性与安全定型**：长任务 8MB 日志写满时完整保留最终回复（最高 512KB）；Git 差异命令禁用 `core.fsmonitor`；拦截 `.env` 及其全变体；远程模型/额度响应 4MB 上限；Windows 短暂锁重试与多文件事务回滚。
+- **发行文档与打包规范对齐**：同步更新 `README.md`、`plugin.json` 与 `.gitignore`，清理工作区遗留日志目录，Release 附件采用标准 `agy-stepcode-bridge/` 根目录结构（`agy-stepcode-bridge-v2.2.0.zip`），支持解压直装与全量 62 项自动化/无头 Chromium 回归验证。
+
 ## [2.1.1] - 2026-12-10
 
 - **悬浮胶囊改为固定自然宽度精简设计**：彻底移除 `slotWidth()` 自适应缩窄、三档 `data-density` 折叠与下拉菜单，锁定 `flex: 0 0 auto`、`width: max-content`、`max-width: none`，杜绝在 Antigravity 顶栏中被挤压折叠。
