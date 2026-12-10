@@ -383,7 +383,7 @@ async function hideUndo() {
 }
 
 async function realCapsule() {
-  stage = 'actual capsule slot geometry, brand, keyboard focus and clamped fallback';
+  stage = 'actual fixed-width capsule geometry, brand, running speed/duration, quota refresh and clamped fallback';
   frame.style.width = '600px';
   frame.src = '/new';
   await wait(() => q('[data-testid=title-menu-bar]'), 'loopback host');
@@ -398,19 +398,36 @@ async function realCapsule() {
   const svgNode = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
   check(shadow.querySelector('.brand-icon svg').isEqualNode(doc().importNode(svgNode, true)), 'brand DOM differs from source asset');
   const width = win.innerWidth;
-  for (const [size, density] of [[490, 'wide'], [300, 'compact'], [236, 'tight']]) {
-    bar.style.width = size + 'px';
-    await wait(() => root.dataset.density === density, 'slot density ' + density);
-    const box = host.getBoundingClientRect(), neighbor = peer.getBoundingClientRect();
-    check(win.innerWidth === width && box.height === 24 && box.right <= neighbor.left && neighbor.right <= bar.getBoundingClientRect().right + 1, 'overlapping capsules or incorrect height');
-  }
-  const trigger = shadow.getElementById('cap-menu-button');
-  press(trigger, 'ArrowDown');
-  check(shadow.activeElement.id === 'cap-refresh', 'shadow menu focus');
-  press(shadow.activeElement, 'ArrowDown');
-  check(shadow.activeElement.id === 'cap-hide', 'shadow menu roving focus');
-  press(shadow.activeElement, 'Escape');
-  check(shadow.activeElement === trigger && trigger.getAttribute('aria-expanded') === 'false', 'shadow Escape did not restore focus');
+  win.__AGYStepCodeBridgeOverlay.updateState({
+    windowId: 'real-layout',
+    conversationId: null,
+    effectiveDefaults: { model: 'stepfun/step-5', agentAutoReasoningEffort: true, maxAutoReasoningEffort: 'max' },
+    quota: { primary: { remainingPercent: 94 } },
+    activeJobs: [],
+  });
+  check(!root.dataset.density && !shadow.getElementById('cap-menu-button'), 'adaptive density or menu button must not exist');
+  check(host.style.maxWidth === 'none' && host.style.flex === '0 0 auto', 'capsule must keep fixed natural width');
+  check(shadow.getElementById('cap-model').textContent === 'step-5' && shadow.getElementById('cap-effort').textContent === '按需≤max', 'model and effort missing');
+  check(shadow.getElementById('cap-quota').textContent === '余 94%' && visible(shadow.getElementById('cap-refresh')), 'quota refresh button missing');
+  check(shadow.getElementById('cap-clock').hidden && shadow.getElementById('cap-speed').hidden, 'clock and speed must stay hidden when idle');
+  const idleBox = host.getBoundingClientRect(), idleNeighbor = peer.getBoundingClientRect();
+  check(win.innerWidth === width && idleBox.height === 24 && idleBox.right <= idleNeighbor.left, 'idle capsule overlap or wrong height');
+  bar.style.width = '360px';
+  await new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+  check(Math.abs(host.getBoundingClientRect().width - idleBox.width) < 1 && !root.dataset.density, 'capsule width shrank adaptively');
+  bar.style.width = '490px';
+  win.history.pushState({}, '', '/c/real-run');
+  win.__AGYStepCodeBridgeOverlay.updateState({
+    windowId: 'real-layout',
+    conversationId: 'real-run',
+    stepcodeAccess: { enabled: true },
+    effectiveDefaults: { model: 'stepfun/step-5', reasoningEffort: 'max' },
+    quota: { primary: { remainingPercent: 94 } },
+    activeJobs: [{ conversationId: 'real-run', model: 'stepfun/step-5', reasoningEffort: 'max', phase: 'streaming', startedAt: Date.now() - 5000, liveTokPerSec: 92.4 }],
+  });
+  check(!shadow.getElementById('cap-clock').hidden && !shadow.getElementById('cap-speed').hidden && shadow.getElementById('cap-speed').textContent === '92.4 t/s', 'running clock and speed missing');
+  const runBox = host.getBoundingClientRect(), runNeighbor = peer.getBoundingClientRect();
+  check(runBox.height === 24 && runBox.right <= runNeighbor.left && runNeighbor.right <= bar.getBoundingClientRect().right + 1, 'running capsule overlap or wrong height');
   bar.remove();
   await wait(() => host.dataset.dock === 'fixed', 'fixed fallback');
   const box = host.getBoundingClientRect();

@@ -77,7 +77,8 @@ export function capsuleWindow(address, { titlebar = false } = {}) {
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     getBoundingClientRect() {
-      const width = Math.min(this.width, parseFloat(this.style.maxWidth ?? this.width));
+      const parsedMax = parseFloat(this.style.maxWidth);
+      const width = Number.isFinite(parsedMax) ? Math.min(this.width, parsedMax) : this.width;
       const left = parseFloat(this.style.left) || 0;
       return { x: left, left, right: left + width, width, top: 4, bottom: 28, height: 24 };
     }

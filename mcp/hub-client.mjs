@@ -61,7 +61,7 @@ export async function diagnoseOwner(lease, lock) {
     });
     if (!res.ok) { await res.body?.cancel(); return birthDiagnosis('authentication_failed'); }
     const ping = await res.json();
-    if (ping.ok !== true || ping.version !== '2.1.0' || ping.port !== lease.port || !sameOwner(lease, ping)) {
+    if (ping.ok !== true || ping.version !== '2.1.1' || ping.port !== lease.port || !sameOwner(lease, ping)) {
       return birthDiagnosis('ping_identity_mismatch');
     }
     return { reason: 'owner_verified', lease, ping };

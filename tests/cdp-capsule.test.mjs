@@ -134,8 +134,15 @@ test('dispose waits for discovery and page sync in flight and invalidates stale 
   }
 });
 
-test('capsule DOM uses the source logo, slot budget, local clock, quota escalation and a keyboard menu', async t => {
+test('capsule DOM uses the source logo, fixed natural width, local clock, running speed, always-visible quota refresh and clamped fallback', async t => {
   const f = await hostFixture(t), page = f.host.add('display', '/c/current');
+  const refreshed = [];
+  t.mock.method(f.hub, 'refreshQuota', async (force, cid) => {
+    refreshed.push({ force, cid });
+    const quota = { primary: { remainingPercent: 77 }, checkedAt: Date.now(), available: true };
+    f.hub.providerState(cid).cache.quota = quota;
+    return quota;
+  });
   try {
     await f.injector.syncNow();
     assert.ok(page.shadow, f.host.errors.join('\n'));
@@ -146,36 +153,54 @@ test('capsule DOM uses the source logo, slot budget, local clock, quota escalati
     const update = changes => page.overlay.updateState({ ...page.overlay.getState(), ...changes });
     const host = page.document.getElementById('agy-stepcode-bridge-capsule');
     assert.equal(host.style.height, '24px');
+    assert.equal(host.style.flex, '0 0 auto');
+    assert.equal(host.style.width, 'max-content');
+    assert.equal(host.style.minWidth, 'max-content');
+    assert.equal(host.style.maxWidth, 'none');
     assert.equal(host.nextElementSibling, page.peer);
-    assert.equal(id('root').dataset.density, 'wide');
+    assert.equal(id('root').dataset.density, undefined);
+    assert.equal(id('cap-menu-button'), null);
+    assert.equal(id('cap-menu'), null);
     page.bar.width = 225;
-    update({});
-    assert.equal(id('root').dataset.density, 'tight');
-    assert.equal(page.context.innerWidth, 800);
+    update({ effectiveDefaults: { model: 'stepfun/step-5', agentAutoReasoningEffort: true, maxAutoReasoningEffort: 'max' } });
+    assert.equal(id('root').dataset.density, undefined);
+    assert.equal(host.style.maxWidth, 'none');
+    assert.equal(id('cap-model').textContent, 'step-5');
+    assert.equal(id('cap-effort').textContent, '按需≤max');
     assert.equal(id('cap-clock').hidden, true);
+    assert.equal(id('cap-speed').hidden, true);
+    assert.equal(id('cap-run-sep').hidden, true);
     update({ quota: { primary: { remainingPercent: 82 } } });
-    assert.equal(id('cap-quota').hidden, true);
+    assert.equal(id('cap-quota').hidden, false);
+    assert.equal(id('cap-quota').textContent, '余 82%');
+    assert.equal(id('cap-quota').className, '');
     update({ quota: { primary: { remainingPercent: 9 } } });
     assert.equal(id('cap-quota').textContent, '余 9%');
-    update({ quota: { quotaStatus: 'cross_origin_blocked' }, activeJobs: [{ conversationId: 'current', phase: 'thinking', startedAt: Date.now() - 8000 }] });
+    assert.equal(id('cap-quota').className, 'warn');
+    id('cap-refresh').click();
+    await until(() => refreshed.length === 1 && id('cap-quota').textContent === '余 77%', 'inline quota refresh');
+    update({
+      quota: { quotaStatus: 'cross_origin_blocked' },
+      activeJobs: [{ conversationId: 'current', model: 'stepfun/step-5', reasoningEffort: 'xhigh', phase: 'thinking', startedAt: Date.now() - 8000, liveTokPerSec: 84.6 }],
+    });
     assert.equal(id('cap-quota').hidden, false);
     assert.equal(id('cap-quota').textContent, '额度受限');
-    assert.equal(id('cap-label').textContent, '思考中');
+    assert.equal(id('cap-quota').className, 'error');
+    assert.equal(id('cap-model').textContent, 'step-5');
+    assert.equal(id('cap-effort').textContent, 'xhigh');
+    assert.equal(id('cap-run-sep').hidden, false);
     assert.equal(id('cap-clock').hidden, false);
+    assert.equal(id('cap-speed').hidden, false);
+    assert.equal(id('cap-speed').textContent, '84.6 t/s');
     const clock = [...page.intervals].find(([, ms]) => ms <= 1000)[0];
     const firstTick = id('cap-clock').textContent;
     await delay(1020); clock();
     assert.notEqual(id('cap-clock').textContent, firstTick);
     update({ activeJobs: [] });
     assert.ok(!page.intervals.has(clock));
-    const trigger = id('cap-menu-button'), menu = id('cap-menu');
-    trigger.key('ArrowDown');
-    assert.equal(page.shadow.activeElement.id, 'cap-refresh');
-    menu.key('ArrowDown');
-    assert.equal(page.shadow.activeElement.id, 'cap-hide');
-    menu.key('Escape');
-    assert.equal(menu.hidden, true);
-    assert.equal(page.shadow.activeElement, trigger);
+    assert.equal(id('cap-clock').hidden, true);
+    assert.equal(id('cap-speed').hidden, true);
+    assert.equal(id('cap-run-sep').hidden, true);
     page.bar.remove(); update({});
     assert.equal(host.dataset.dock, 'fixed');
     const rect = host.getBoundingClientRect();
@@ -183,7 +208,7 @@ test('capsule DOM uses the source logo, slot budget, local clock, quota escalati
   } finally { await f.close(); }
 });
 
-test('titlebar shrink-0 wrapper cannot ratchet the capsule into a sliver', async t => {
+test('titlebar shrink-0 wrapper keeps fixed natural capsule width without ratcheting', async t => {
   const f = await hostFixture(t), page = f.host.add('titlebar-shrink', '/c/current', { titlebar: true });
   try {
     await f.injector.syncNow();
@@ -191,12 +216,15 @@ test('titlebar shrink-0 wrapper cannot ratchet the capsule into a sliver', async
     const host = page.document.getElementById('agy-stepcode-bridge-capsule');
     assert.equal(host.parentElement, page.group);
     assert.equal(host.style.flex, '0 0 auto');
+    assert.equal(host.style.width, 'max-content');
+    assert.equal(host.style.maxWidth, 'none');
     for (let i = 0; i < 6; i++) {
       page.group.width = i % 2 ? 12 : 24;
       page.overlay.updateState({ ...page.overlay.getState() });
-      const box = host.getBoundingClientRect(), maxWidth = Number.parseFloat(host.style.maxWidth);
-      assert.ok(box.width >= 112, 'capsule width collapsed to ' + box.width + 'px on layout ' + i);
-      assert.ok(maxWidth >= 112, 'maxWidth collapsed to ' + maxWidth + 'px on layout ' + i);
+      const box = host.getBoundingClientRect();
+      assert.ok(box.width >= 120, 'capsule width collapsed to ' + box.width + 'px on layout ' + i);
+      assert.equal(host.style.maxWidth, 'none');
+      assert.equal(page.shadow.getElementById('root').dataset.density, undefined);
       assert.ok(host.nextElementSibling === page.peer, 'capsule must stay before the window controls');
     }
   } finally { await f.close(); }
@@ -220,7 +248,7 @@ test('two blank capsule windows can pre-arm independently, hide and undo locally
     for (const page of [left, right]) page.shadow.getElementById('cap-switch').click();
     await until(() => left.overlay.getState().pendingToken && right.overlay.getState().pendingToken, 'both draft receipts');
     assert.notEqual(left.overlay.getState().pendingToken, right.overlay.getState().pendingToken);
-    left.shadow.getElementById('cap-hide').click();
+    left.overlay.hide();
     const portal = await until(() => left.document.getElementById('agy-stepcode-bridge-portal'), 'draft hide receipt');
     assert.equal(left.shadow, undefined);
     assert.ok(right.shadow);

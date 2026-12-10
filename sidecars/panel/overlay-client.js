@@ -38,7 +38,7 @@
   let receivedAt = Date.now(), routeNumber = 0;
   let disposed = false, liveTimer, layoutFrame, dockTimer, toastTimer, failureTimer, rpcRetry;
   let accessEdit = null, visibilityEdit = null, refreshing = false, refreshError = false;
-  let menuOpen = false, toastUndo = null;
+  let toastUndo = null;
   let openingSidebar = false, failedSidebarOpenFor, sidebarHint, sidebarHintTimer, sidebarFailureTimer;
 
   function signal(type, request) {
@@ -232,66 +232,63 @@
   capsuleHost.id = CAPSULE_ID;
   capsuleHost.dataset.instanceId = instanceId;
   const shadow = capsuleHost.attachShadow({ mode: 'open' });
-  // Keep buttons and menu items mounted, including while the local clock ticks.
+  // Keep capsule controls mounted at their natural width (no adaptive shrinking).
   const CSS = `
-    :host { font: 12px/1.35 system-ui, "Microsoft YaHei", sans-serif; color-scheme: light dark; }
+    :host { display:inline-flex; flex:0 0 auto; width:max-content; max-width:none; font: 12px/1.35 system-ui, "Microsoft YaHei", sans-serif; color-scheme: light dark; }
     *, *::before { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    #root { --ink:#ececef; --muted:#abadb6; --line:#ffffff25; --surface:#28282d; --pill:rgba(255, 255, 255, 0.05);
-      --hover:#ffffff16; --cb-on-bg:#10b98128; --on:#7ce6ba; --warn:#fbd074; --err:#ffa4b3; --focus:#aab1ff;
-      display:flex; max-width:100%; min-width:104px; color:var(--ink); color-scheme:dark; }
-    #root.theme-light { --ink:#24252a; --muted:#5e6069; --line:#15162224; --surface:#fff; --pill:rgba(15, 23, 42, 0.035);
-      --hover:#1111220e; --cb-on-bg:#05966920; --on:#047857; --warn:#965300; --err:#b01437; --focus:#545ad1; color-scheme:light; }
+    #root { --ink:#eceef3; --muted:#a6aab6; --line:rgba(255, 255, 255, 0.16); --pill:rgba(255, 255, 255, 0.055);
+      --hover:rgba(255, 255, 255, 0.1); --cb-on-bg:rgba(16, 185, 129, 0.18); --on:#6ee7b7;
+      --chip-bg:rgba(255, 255, 255, 0.09); --chip-ink:#d4d7e1; --chip-auto-bg:rgba(129, 140, 248, 0.18); --chip-auto-ink:#c7d2fe;
+      --speed:#34d399; --warn:#fbbf24; --err:#fda4af; --focus:#818cf8;
+      display:inline-flex; flex:0 0 auto; width:max-content; max-width:none; white-space:nowrap; color:var(--ink); color-scheme:dark; }
+    #root.theme-light { --ink:#1e2028; --muted:#5a5d68; --line:rgba(15, 23, 42, 0.14); --pill:rgba(15, 23, 42, 0.035);
+      --hover:rgba(15, 23, 42, 0.065); --cb-on-bg:rgba(5, 150, 105, 0.14); --on:#047857;
+      --chip-bg:rgba(15, 23, 42, 0.065); --chip-ink:#475569; --chip-auto-bg:rgba(79, 70, 229, 0.1); --chip-auto-ink:#4338ca;
+      --speed:#059669; --warn:#9a5200; --err:#be123c; --focus:#4f46e5; color-scheme:light; }
     button { margin:0; border:0; padding:0; font:inherit; line-height:1; color:inherit; cursor:pointer;
       background:transparent; -webkit-app-region:no-drag; }
     button:focus-visible { outline:2px solid var(--focus, currentColor); outline-offset:-2px; }
     button:disabled { cursor:wait; opacity:.65; }
-    .pill-wrap { height:24px; max-width:100%; min-width:0; display:inline-flex; flex:0 0 auto; align-items:center; border:1px solid var(--line);
-      border-radius:20px; overflow:hidden; background:var(--pill); white-space:nowrap; }
+    .pill-wrap { height:24px; width:max-content; max-width:none; display:inline-flex; flex:0 0 auto; align-items:center;
+      border:1px solid var(--line); border-radius:20px; overflow:hidden; background:var(--pill); white-space:nowrap; }
     .running { border-color:var(--focus); }
     .failed { border-color:var(--err); }
-    .pill-wrap > button { height:100%; display:inline-flex; align-items:center; justify-content:center; }
-    .pill-wrap > button:hover, .item:hover, .item:focus { background:var(--hover); }
-    .pill-switch { flex:none; gap:3px; padding:0 8px; color:var(--muted); border-right:1px solid var(--line); font-size:11px; }
+    .pill-wrap > button { height:100%; flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
+    .pill-wrap > button:hover { background:var(--hover); }
+    .pill-switch { gap:4px; padding:0 8px; color:var(--muted); border-right:1px solid var(--line); font-size:11px; }
     .pill-switch.is-on { background:var(--cb-on-bg); color:var(--on); }
     .dot { width:7px; height:7px; border:1px solid currentColor; border-radius:50%; flex:none; }
     .is-on .dot { background:currentColor; }
-    #cap-btn { gap:6px; min-width:0; padding:0 8px; font-size:11.5px; }
+    #cap-btn { gap:5px; padding:0 8px; font-size:11.5px; }
     .brand-icon { display:inline-flex; width:15px; height:15px; flex:none; }
     .brand-icon :is(svg,img) { display:block; width:100%; height:100%; }
-    #cap-label { overflow:hidden; text-overflow:ellipsis; }
-    #cap-clock { font-variant-numeric:tabular-nums; flex:none; color:var(--muted); }
-    #cap-quota { color:var(--warn); font-size:11px; }
+    #cap-model { font-weight:500; }
+    .effort-chip { display:inline-flex; align-items:center; height:16px; padding:0 5px; border-radius:4px;
+      font-size:10.5px; font-weight:500; background:var(--chip-bg); color:var(--chip-ink); }
+    .effort-chip.is-auto { background:var(--chip-auto-bg); color:var(--chip-auto-ink); }
+    .cap-hint { font-size:10.5px; color:var(--warn); }
+    .cap-hint.is-error { color:var(--err); }
+    .sep { color:var(--muted); opacity:.55; }
+    #cap-clock { font-variant-numeric:tabular-nums; color:var(--muted); font-size:11px; }
+    #cap-speed { font-variant-numeric:tabular-nums; color:var(--speed); font-size:11px; font-weight:500; }
+    .pill-quota { gap:4px; padding:0 8px 0 7px; border-left:1px solid var(--line); color:var(--muted); font-size:11px; }
+    #cap-quota { font-variant-numeric:tabular-nums; font-weight:500; }
+    #cap-quota.warn { color:var(--warn); }
     #cap-quota.error { color:var(--err); }
-    #cap-menu-button { flex:none; color:var(--muted); border-left:1px solid var(--line); padding:0 7px; }
-    #root[data-density="compact"] #cap-btn { padding:0 5px; gap:4px; }
-    #root[data-density="tight"] #cap-btn { padding:0 3px; gap:3px; }
-    #root[data-density="tight"] #cap-switch-text { display:none; }
-    #root[data-density="tight"] .pill-switch { padding:0 5px; }
-    #root[data-density="tight"] #cap-menu-button { padding:0 4px; }
-    #root[data-density="tight"] .running .brand-icon { display:none; }
-    #cap-menu { position:fixed; inset:auto; z-index:2147483001; box-sizing:border-box; width:max-content; max-width:min(280px, calc(100vw - 16px));
-      margin:0; padding:6px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink);
-      font:12px/1.45 system-ui, sans-serif; box-shadow:0 5px 18px #0003; overflow:auto; -webkit-app-region:no-drag; }
-    #cap-info { margin:2px 5px 5px; padding:0 0 5px; border-bottom:1px solid var(--line); }
-    #cap-info div { display:flex; justify-content:space-between; gap:12px; padding:2px 0; }
-    #cap-info span:first-child { color:var(--muted); }
-    #cap-info span:last-child { overflow-wrap:anywhere; }
-    .item { display:block; width:100%; text-align:start; padding:7px 8px; border-radius:5px; }
-    @media (prefers-reduced-motion:no-preference) { .pill-wrap, .pill-switch { transition:border-color .16s, background-color .16s; } }
+    .refresh-icon { width:11px; height:11px; flex:none; opacity:.78; }
+    .pill-quota:hover .refresh-icon { opacity:1; }
+    @keyframes cap-spin { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion:no-preference) {
+      .pill-wrap, .pill-switch { transition:border-color .16s, background-color .16s; }
+      .pill-quota.is-refreshing .refresh-icon { animation:cap-spin .8s linear infinite; }
+    }
   `;
   shadow.innerHTML = `<style>${CSS}</style><div id="root">
     <div class="pill-wrap" id="cap-wrap">
       <button id="cap-switch" class="pill-switch" type="button" role="switch" aria-checked="false"><span class="dot" aria-hidden="true"></span><span id="cap-switch-text"></span></button>
-      <button id="cap-btn" type="button" aria-label="打开 StepCode Bridge 侧栏"><span class="brand-icon" aria-hidden="true">${cfg.brandSvg || ''}</span><span id="cap-label"></span><span id="cap-clock" hidden></span><span id="cap-quota" hidden></span></button>
-      <button id="cap-menu-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="cap-actions" aria-label="StepCode 菜单">▾</button>
-    </div>
-    <div id="cap-menu" popover="manual" hidden>
-      <div id="cap-info"><div><span>模型</span><span id="menu-model"></span></div><div><span>思考档位</span><span id="menu-effort"></span></div>
-        <div><span>额度</span><span id="menu-quota"></span></div><div id="draft-row"><span>草稿</span><span id="menu-draft"></span></div>
-        <div id="other-row"><span>其他窗口运行中</span><span id="menu-other"></span></div></div>
-      <div id="cap-actions" role="menu" aria-label="StepCode 操作"><button id="cap-refresh" class="item" type="button" role="menuitem" tabindex="-1">刷新额度</button>
-        <button id="cap-hide" class="item" type="button" role="menuitem" tabindex="-1">隐藏胶囊</button></div>
+      <button id="cap-btn" type="button" aria-label="打开 StepCode Bridge 侧栏"><span class="brand-icon" aria-hidden="true">${cfg.brandSvg || ''}</span><span id="cap-model"></span><span id="cap-effort" class="effort-chip"></span><span id="cap-hint" class="cap-hint" hidden></span><span id="cap-run-sep" class="sep" aria-hidden="true" hidden>·</span><span id="cap-clock" hidden></span><span id="cap-speed" hidden></span></button>
+      <button id="cap-refresh" class="pill-quota" type="button" aria-label="刷新额度"><span id="cap-quota"></span><svg class="refresh-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><path d="M13.5 3.2v2.9h-2.9"/></svg></button>
     </div></div>`;
   if (!cfg.brandSvg) {
     const logo = document.createElement('img');
@@ -302,8 +299,7 @@
     shadow.querySelector('.brand-icon').appendChild(logo);
   }
   const el = id => shadow.getElementById(id);
-  const root = el('root'), trigger = el('cap-menu-button'), menu = el('cap-menu');
-  const items = [el('cap-refresh'), el('cap-hide')];
+  const root = el('root');
 
   const portal = document.createElement('div');
   portal.id = PORTAL_ID;
@@ -328,52 +324,6 @@
     undoButton.disabled = false;
     if (undo) undoButton.focus();
     expireToast();
-  }
-
-  function positionMenu() {
-    if (!menuOpen) return;
-    const anchor = trigger.getBoundingClientRect(), box = menu.getBoundingClientRect();
-    const x = Math.max(8, Math.min(anchor.right - box.width, window.innerWidth - box.width - 8));
-    const below = anchor.bottom + 4;
-    menu.style.left = x + 'px';
-    menu.style.maxHeight = Math.max(0, window.innerHeight - 16) + 'px';
-    menu.style.top = Math.max(8, below + box.height <= window.innerHeight - 8 ? below : anchor.top - box.height - 4) + 'px';
-  }
-  function closeMenu(focus = false) {
-    if (!menuOpen) return;
-    menuOpen = false;
-    if (menu.hidePopover && menu.matches(':popover-open')) menu.hidePopover();
-    menu.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
-    if (focus && capsuleHost.isConnected) trigger.focus();
-  }
-  function openMenu(last = false) {
-    if (!ready) return;
-    if (!menuOpen) {
-      menuOpen = true;
-      menu.hidden = false;
-      menu.showPopover?.();
-      trigger.setAttribute('aria-expanded', 'true');
-      positionMenu();
-    }
-    const enabled = items.filter(item => !item.disabled);
-    enabled[last ? enabled.length - 1 : 0]?.focus();
-  }
-  function menuKeys(event) {
-    const key = event.key;
-    if (key === 'Escape') { closeMenu(true); }
-    else if (key === 'Tab') { closeMenu(true); return; }
-    else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) {
-      const enabled = items.filter(item => !item.disabled), i = enabled.indexOf(shadow.activeElement);
-      const at = key === 'Home' ? 0 : key === 'End' ? enabled.length - 1 : (i + (key === 'ArrowDown' ? 1 : -1) + enabled.length) % enabled.length;
-      enabled[at]?.focus();
-    } else return;
-    event.preventDefault();
-    event.stopPropagation();
-  }
-  function outside(event) {
-    const path = event.composedPath();
-    if (menuOpen && !path.includes(trigger) && !path.includes(menu)) closeMenu();
   }
 
   function findComposerToolbar() {
@@ -403,14 +353,7 @@
   const px = n => Number.parseFloat(n) || 0;
   const style = node => window.getComputedStyle(node);
   const hostStyle = capsuleHost.style;
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleLayout) : null;
-  const observed = new Set();
   let slot = null;
-  function observe(nodes) {
-    if (!resize) return;
-    for (const node of observed) if (!nodes.has(node)) { resize.unobserve(node); observed.delete(node); }
-    for (const node of nodes) if (!observed.has(node)) { resize.observe(node); observed.add(node); }
-  }
   function removeEmptySlot() {
     if (slot && !slot.childElementCount) { slot.remove(); slot = null; }
   }
@@ -439,7 +382,7 @@
         slot.id = SLOT_ID;
         Object.assign(slot.style, { display:'inline-flex', alignItems:'center', alignSelf:'center', justifyContent:'flex-end',
           marginLeft:'auto', minWidth:'0', gap:'6px', height:'24px', paddingRight:'8px', webkitAppRegion:'no-drag' });
-        if (!slot.style.width && !slot.style.flex) slot.style.flex = '1 1 0%';
+        if (!slot.style.width && !slot.style.flex) slot.style.flex = '0 0 auto';
       }
       if (slot.parentElement !== bar || slot !== bar.lastElementChild) bar.appendChild(slot);
       before(slot, [...slot.children].find(n => n.id === PEER_ID) || null);
@@ -458,75 +401,45 @@
     return 'fixed';
   }
 
-  // Budget each nested row from its real content box. Shrink-to-fit wrappers
-  // describe their current contents, not the space available to those contents;
-  // using their width as a cap makes ResizeObserver ratchet the capsule smaller.
-  function slotWidth(nodes) {
-    let room = Math.max(0, window.innerWidth - 16), innerUsed = 0, branch = capsuleHost, stableWidth = Infinity;
-    for (let depth = 0; depth < 5; depth++) {
-      const row = branch.parentElement;
-      if (!row || row === document.body) break;
-      nodes.add(row);
-      const box = row.getBoundingClientRect(), band = branch.getBoundingClientRect(), css = style(row);
-      const insets = px(css.paddingLeft) + px(css.paddingRight) + px(css.borderLeftWidth) + px(css.borderRightWidth);
-      let used = insets;
-      for (const other of row.children) {
-        if (other === branch) continue;
-        nodes.add(other);
-        const r = other.getBoundingClientRect();
-        if (!r.width || !r.height || r.bottom <= band.top || r.top >= band.bottom) continue;
-        const os = style(other);
-        used += r.width + px(os.marginLeft) + px(os.marginRight) + px(css.columnGap);
-      }
-      const stable = row.matches?.('[class*="@container/titlebar"], [data-testid="title-menu-bar"], header');
-      const shrinkToFit = !stable && (row.classList?.contains('shrink-0') || css.display === 'inline-flex'
-        || css.width === 'max-content' || css.width === 'fit-content');
-      if (!shrinkToFit && box.width > 0) {
-        room = Math.min(room, box.width - used - innerUsed);
-        if (stable) stableWidth = box.width;
-      }
-      innerUsed += used;
-      branch = row;
-    }
-    if (room < 88 && stableWidth >= 220 && window.innerWidth >= 240) room = Math.min(144, window.innerWidth - 16);
-    return Math.max(112, Math.floor(room));
-  }
-
   function layout() {
     if (disposed || !ready || hidden()) {
-      closeMenu();
       capsuleHost.remove();
       removeEmptySlot();
-      observe(new Set());
       return;
     }
     const mode = dock(), fixed = mode === 'fixed';
     if (capsuleHost.dataset.dock !== mode) {
       capsuleHost.dataset.dock = mode;
-      Object.assign(hostStyle, { position:fixed ? 'fixed' : 'relative', top:fixed ? '4px' : '', left:'',
-        height:'24px', width:'max-content', display:'inline-flex', alignSelf:'center', alignItems:'center', minWidth:'112px',
-        flex:'0 0 auto', zIndex:'2147482000', webkitAppRegion:'no-drag' });
+      Object.assign(hostStyle, {
+        position: fixed ? 'fixed' : 'relative',
+        top: fixed ? '4px' : '',
+        left: '',
+        height: '24px',
+        width: 'max-content',
+        minWidth: 'max-content',
+        maxWidth: 'none',
+        display: 'inline-flex',
+        alignSelf: 'center',
+        alignItems: 'center',
+        flex: '0 0 auto',
+        whiteSpace: 'nowrap',
+        zIndex: '2147482000',
+        webkitAppRegion: 'no-drag',
+      });
     }
-    const nodes = new Set([capsuleHost]);
     const parent = capsuleHost.parentElement;
     const paired = capsuleHost.nextElementSibling?.id === PEER_ID;
-    const margin = paired ? 6 - px(style(parent).columnGap) - px(style(capsuleHost.nextElementSibling).marginLeft) : 0;
+    const margin = paired ? Math.max(0, 6 - px(style(parent).columnGap) - px(style(capsuleHost.nextElementSibling).marginLeft)) : 0;
     const marginCss = margin + 'px';
     if (hostStyle.marginRight !== marginCss) hostStyle.marginRight = marginCss;
-    const room = Math.max(0, slotWidth(nodes) - margin);
-    const density = room >= 228 ? 'wide' : room >= 144 ? 'compact' : 'tight';
-    if (root.dataset.density !== density) root.dataset.density = density;
-    if (hostStyle.maxWidth !== room + 'px') hostStyle.maxWidth = room + 'px';
     if (fixed) {
-      const width = capsuleHost.getBoundingClientRect().width, max = window.innerWidth - width - 8;
+      const width = capsuleHost.getBoundingClientRect().width;
+      const max = Math.max(8, window.innerWidth - width - 8);
       const peer = document.getElementById(PEER_ID);
-      if (peer) nodes.add(peer);
       const peerBox = peer?.getBoundingClientRect();
       const preferred = peerBox?.width && peerBox.top < 32 ? peerBox.left - width - 6 : max;
       hostStyle.left = Math.max(8, Math.min(max, preferred)) + 'px';
     }
-    observe(nodes);
-    positionMenu();
   }
   function scheduleLayout() {
     if (disposed || layoutFrame != null) return;
@@ -567,7 +480,6 @@
     if (refreshing || !ready) return;
     const route = routeNumber, provider = state.effectiveDefaults?.provider;
     refreshing = true;
-    closeMenu(true);
     renderCapsule();
     try {
       const result = await callViaCdp('/api/refresh', scope());
@@ -584,7 +496,6 @@
     if (!ready || visibilityEdit !== null) return;
     const route = routeNumber;
     const expected = cid ? 'conversation' : 'draft';
-    closeMenu();
     visibilityEdit = !body.visible;
     undoButton.disabled = true;
     renderCapsule();
@@ -604,7 +515,7 @@
       if (live(route)) {
         visibilityEdit = null;
         renderCapsule();
-        if (undo && !hidden()) trigger.focus();
+        if (undo && !hidden()) el('cap-btn').focus();
       }
     }
   }
@@ -614,6 +525,14 @@
     if (node.textContent !== value) node.textContent = value;
   }
   function activeJob() { return cid && state.activeJobs?.find(job => job.conversationId === cid); }
+  function formatSpeed(job) {
+    const liveRate = Number(job?.liveTokPerSec);
+    const avgRate = Number(job?.avgTokPerSec);
+    const rate = Number.isFinite(liveRate) && liveRate > 0 ? liveRate : (Number.isFinite(avgRate) && avgRate > 0 ? avgRate : 0);
+    if (rate >= 100) return Math.round(rate) + ' t/s';
+    if (rate > 0) return rate.toFixed(1) + ' t/s';
+    return '0 t/s';
+  }
   function tickClock() {
     const job = activeJob();
     if (!job) return;
@@ -629,10 +548,12 @@
     const amount = q.remaining == null ? '' : [q.remaining, q.currency].filter(v => v != null).join(' ');
     const balance = q.unlimited ? '无限' : pct != null ? '余 ' + pct + '%' : amount;
     const status = blocked ? '额度受限' : failed ? '额度异常' : '';
-    const missing = { unbound_key:'未绑定凭据', no_cost_endpoint:'未配置额度接口' };
-    return { inline:status || (!q.unlimited && pct != null && Number(pct) <= 20 ? balance : ''), error:Boolean(status),
-      full:[status, balance, amount && amount !== balance && !q.unlimited ? amount : ''].filter(Boolean).join(' · ')
-        || missing[q.quotaStatus] || '待查询' };
+    const missing = { unbound_key: '未绑定凭据', no_cost_endpoint: '未配置额度接口' };
+    const label = status || balance || '--';
+    const tone = status ? 'error' : (!q.unlimited && pct != null && Number(pct) <= 20 ? 'warn' : '');
+    const full = [status, balance, amount && amount !== balance && !q.unlimited ? amount : ''].filter(Boolean).join(' · ')
+      || missing[q.quotaStatus] || '待查询';
+    return { label, tone, full };
   }
   function renderCapsule() {
     if (disposed) return;
@@ -640,9 +561,11 @@
     const pref = state.settings?.uiTheme, theme = ['dark','light'].includes(pref) ? pref : detectTheme();
     root.className = 'theme-' + theme;
     const eff = state.effectiveDefaults || {};
-    const model = job?.model || eff.model || 'StepCode';
-    const autoModel = !active && (eff.agentAutoModel || model === '__agent_auto__');
-    const effort = !active && eff.agentAutoReasoningEffort ? '按需 ≤ ' + (eff.maxAutoReasoningEffort || 'max') : job?.reasoningEffort || eff.reasoningEffort || '默认';
+    const rawModel = job?.model || eff.model || 'StepCode';
+    const autoModel = !active && (eff.agentAutoModel || rawModel === '__agent_auto__');
+    const shortModel = autoModel ? '按需分配' : rawModel.split('/').at(-1);
+    const autoEffort = !active && Boolean(eff.agentAutoReasoningEffort);
+    const effortText = autoEffort ? '按需≤' + (eff.maxAutoReasoningEffort || 'max') : (job?.reasoningEffort || eff.reasoningEffort || '默认');
     const phase = phaseNames[job?.phase] || job?.phase || '执行中';
     const armed = !cid && (accessEdit ?? Boolean(state.pendingToken));
     const on = cid ? accessEdit ?? Boolean(state.stepcodeAccess?.enabled) : armed;
@@ -660,27 +583,36 @@
     el('cap-wrap').className = 'pill-wrap' + (active ? ' running' : recent ? ' failed' : '');
     clearTimeout(failureTimer);
     if (recent) failureTimer = setTimeout(renderCapsule, 30_001 - failureAge);
-    const label = openingSidebar ? '正在打开…' : failedSidebarOpenFor === cid ? '打开失败'
-      : sidebarHint?.cid === cid ? sidebarHint.text : active ? phase : autoModel ? '按需分配' : model.split('/').at(-1);
-    text('cap-label', label);
+    text('cap-model', shortModel);
+    const effortEl = el('cap-effort');
+    text('cap-effort', effortText);
+    effortEl.className = 'effort-chip' + (autoEffort ? ' is-auto' : '');
+    const hintText = openingSidebar ? '打开中…' : failedSidebarOpenFor === cid ? '打开失败'
+      : sidebarHint?.cid === cid ? sidebarHint.text : '';
+    const hintEl = el('cap-hint');
+    text('cap-hint', hintText);
+    hintEl.className = 'cap-hint' + (failedSidebarOpenFor === cid ? ' is-error' : '');
+    hintEl.hidden = !hintText;
+    el('cap-run-sep').hidden = !active;
+    el('cap-clock').hidden = !active;
+    el('cap-speed').hidden = !active;
+    if (active) text('cap-speed', formatSpeed(job));
     const button = el('cap-btn');
     button.title = [cid ? '打开右侧 StepCode Bridge 面板' : '发送首条消息后可打开右侧 StepCode Bridge 面板',
-      '模型 ' + model, '思考档位 ' + effort, active && phase, recent && (failure.status === 'interrupted' ? '任务已中断' : '任务未完成'),
+      '模型：' + (autoModel ? '按需分配' : rawModel),
+      '思考档位：' + effortText,
+      active && ('状态：' + phase + ' · ' + formatSpeed(job)),
+      recent && (failure.status === 'interrupted' ? '任务已中断' : '任务未完成'),
       armed && '待首条消息生效'].filter(Boolean).join('\n');
     button.setAttribute('aria-busy', String(openingSidebar));
-    text('cap-quota', quota.inline);
-    el('cap-quota').className = quota.error ? 'error' : '';
-    el('cap-quota').hidden = !quota.inline;
-    el('cap-clock').hidden = !active;
-    text('menu-model', autoModel ? '按需分配' : model);
-    text('menu-effort', effort);
-    text('menu-quota', quota.full);
-    el('draft-row').hidden = Boolean(cid);
-    text('menu-draft', armed ? '待首条消息生效' : state.stepcodeAccess?.enabled ? '默认开启' : '未预开启');
-    el('other-row').hidden = !state.otherWindowActiveCount;
-    text('menu-other', String(state.otherWindowActiveCount || 0));
-    items[0].disabled = refreshing;
-    text('cap-refresh', refreshing ? '刷新中…' : '刷新额度');
+    const quotaEl = el('cap-quota');
+    text('cap-quota', quota.label);
+    quotaEl.className = quota.tone;
+    const refreshBtn = el('cap-refresh');
+    refreshBtn.disabled = !ready || refreshing;
+    refreshBtn.className = 'pill-quota' + (refreshing ? ' is-refreshing' : '');
+    refreshBtn.title = refreshing ? '正在刷新额度…' : '额度：' + quota.full + '\n点击刷新额度';
+    refreshBtn.setAttribute('aria-busy', String(refreshing));
     layout();
     if (active && ready && !hidden()) {
       tickClock();
@@ -695,7 +627,6 @@
     routeNumber++;
     cid = next;
     clearToast();
-    closeMenu();
     clearSidebarHint();
     clearSidebarFailure();
     accessEdit = visibilityEdit = null;
@@ -727,15 +658,7 @@
   }
   el('cap-switch').addEventListener('click', () => void toggleAccess());
   el('cap-btn').addEventListener('click', () => void openRightSidebar());
-  trigger.addEventListener('click', () => menuOpen ? closeMenu(true) : openMenu());
-  trigger.addEventListener('keydown', event => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault(); event.stopPropagation(); openMenu(event.key === 'ArrowUp');
-    } else if (event.key === 'Escape') closeMenu(true);
-  });
-  menu.addEventListener('keydown', menuKeys);
-  items[0].addEventListener('click', () => void refreshQuota());
-  items[1].addEventListener('click', () => void visibility({ ...scope(), scope:cid ? 'conversation' : 'draft', visible:false }));
+  el('cap-refresh').addEventListener('click', () => void refreshQuota());
   undoButton.addEventListener('click', () => { if (toastUndo) void visibility(toastUndo, true); });
   undoButton.addEventListener('blur', expireToast);
 
@@ -743,16 +666,16 @@
   function domChanged(records) {
     if (disposed || !ready || hidden()) return;
     if (!capsuleHost.isConnected || (state.settings?.capsuleDockMode === 'composer' && capsuleHost.dataset.dock !== 'composer')
-      || records.some(r => observed.has(r.target) || [...r.addedNodes].some(n => n.matches?.(anchors) || n.querySelector?.(anchors)))) scheduleLayout();
+      || records.some(r => r.target === capsuleHost.parentElement || [...r.addedNodes].some(n => n.matches?.(anchors) || n.querySelector?.(anchors)))) scheduleLayout();
   }
   const mutation = typeof MutationObserver === 'function' ? new MutationObserver(domChanged) : null;
   function dispose() {
     if (disposed) return;
     disposed = true;
-    mutation?.disconnect(); resize?.disconnect();
+    mutation?.disconnect();
     window.cancelAnimationFrame?.(layoutFrame);
     clearInterval(dockTimer); clearInterval(liveTimer); clearTimeout(failureTimer); clearTimeout(rpcRetry);
-    clearSidebarHint(); clearSidebarFailure(); clearToast(); closeMenu();
+    clearSidebarHint(); clearSidebarFailure(); clearToast();
     for (const p of cfg.rpcPending.values()) { clearTimeout(p.timer); p.reject(new Error('胶囊已卸载')); }
     cfg.rpcPending.clear(); cfg.rpcQueue.length = 0;
     capsuleHost.remove();
@@ -763,16 +686,14 @@
       delete window[GLOBAL_KEY];
     }
   }
-  const self = { instanceId, ownerId, version:cfg.version || '2.1.0', isOpen:() => menuOpen,
+  const self = { instanceId, ownerId, version:cfg.version || '2.1.1', isOpen:() => false,
+    hide:() => visibility({ ...scope(), scope:cid ? 'conversation' : 'draft', visible:false }),
     getState:() => state, updateState, deliverRpcResponses, dispose, destroy:dispose };
   window[GLOBAL_KEY] = self;
   listen(window, 'popstate', routeChanged);
   listen(window, 'hashchange', routeChanged);
   listen(window.navigation, 'currententrychange', routeChanged);
   listen(window, 'resize', scheduleLayout);
-  listen(document, 'pointerdown', outside, true);
-  listen(document, 'focusin', outside, true);
-  listen(document, 'scroll', positionMenu, true);
   if (mutation) mutation.observe(document.body, { subtree:true, childList:true });
   else dockTimer = setInterval(() => { routeChanged(); layout(); }, 10_000);
   renderCapsule();

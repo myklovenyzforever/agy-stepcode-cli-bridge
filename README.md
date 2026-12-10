@@ -1,6 +1,6 @@
 # AGY-Stepcode-CLI-Bridge
 
-**v2.1.0** 将 Google Antigravity 的 MCP 与原生右侧面板接到本机 StepCode CLI（`step --mode rpc`）。两者共用一个鉴权 Hub，按对话保存授权、模型、线程和历史。Hub 和 MCP 使用 Node.js 内置模块，右侧面板由宿主的 Sidecar SDK 加载。
+**v2.1.1** 将 Google Antigravity 的 MCP 与原生右侧面板接到本机 StepCode CLI（`step --mode rpc`）。两者共用一个鉴权 Hub，按对话保存授权、模型、线程和历史。Hub 和 MCP 使用 Node.js 内置模块，右侧面板由宿主的 Sidecar SDK 加载。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/myklovenyzforever/agy-stepcode-cli-bridge)](https://github.com/myklovenyzforever/agy-stepcode-cli-bridge/releases/latest)

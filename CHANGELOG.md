@@ -2,6 +2,11 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.1.1] - 2026-12-10
+
+- **悬浮胶囊改为固定自然宽度精简设计**：彻底移除 `slotWidth()` 自适应缩窄、三档 `data-density` 折叠与下拉菜单，锁定 `flex: 0 0 auto`、`width: max-content`、`max-width: none`，杜绝在 Antigravity 顶栏中被挤压折叠。
+- **胶囊信息项精准精简**：固定展示「开关（开/关）」「Logo」「模型」「思考档位」「常驻额度百分比（整块按键点击直接刷新额度，刷新中图标旋转）」；任务运行中额外展示「当前任务执行时长」与实时「输出速度（t/s）」，空闲时自动隐藏时长与速度。
+
 ## [2.1.0] - 2026-12-10
 
 ### 界面、交互与悬浮胶囊升级
