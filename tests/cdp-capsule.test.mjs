@@ -266,3 +266,38 @@ test('two blank capsule windows can pre-arm independently, hide and undo locally
     assert.equal(left.overlay.getState().stepcodeAccess.enabled, true);
   } finally { await f.close(); }
 });
+
+test('blank new-conversation page mounts on titlebar-only shell without sidecar and adopts isolated panel draft actions', async t => {
+  const f = await hostFixture(t);
+  const blank = f.host.add('blank-titlebar-only', '/new', { titlebarOnly: true, hasSidecar: false });
+  try {
+    await f.injector.syncNow();
+    assert.ok(blank.overlay && blank.shadow, 'blank titlebar-only window must mount capsule even with sidecar closed: ' + f.host.errors.join('\n'));
+    const host = blank.document.getElementById('agy-stepcode-bridge-capsule');
+    assert.equal(host.parentElement, blank.group);
+    assert.equal(host.dataset.dock, 'titlebar');
+    const cdpScope = { windowId: blank.overlay.getState().windowId, draftId: blank.overlay.getState().draftId };
+    assert.ok(cdpScope.windowId && cdpScope.draftId);
+    // An isolated cross-origin sidecar panel has synthetic windowId/draftId and requests adoptDraftScope.
+    const panelState = await f.hub.getState({ view: 'workbench', conversationId: null, windowId: 'panel-local', draftId: 'panel-draft', adoptDraftScope: '1' });
+    assert.deepEqual(panelState.resolvedDraftScope, cdpScope);
+    assert.equal(panelState.draftCapsuleHidden, false);
+    // Hiding the draft capsule from the sidecar panel using the adopted scope hides the real topbar capsule.
+    const hideResult = await f.hub.setCapsuleVisibility({ scope: 'draft', ...panelState.resolvedDraftScope, visible: false });
+    await f.injector.syncNow();
+    assert.equal(blank.document.getElementById('agy-stepcode-bridge-capsule'), null, 'topbar capsule must disappear when sidecar hides draft');
+    // Replaying the undo payload restores the live topbar capsule.
+    await f.hub.setCapsuleVisibility(hideResult.undoPayload);
+    await f.injector.syncNow();
+    assert.ok(blank.document.getElementById('agy-stepcode-bridge-capsule'), 'undo must restore topbar capsule');
+    // With two blank windows, adoptDraftScope resolves uniquely when only one window has the sidecar open, and stays null when ambiguous.
+    const second = f.host.add('second-blank', '/new', { titlebarOnly: true, hasSidecar: false });
+    await f.injector.syncNow();
+    assert.equal((await f.hub.getState({ view: 'workbench', conversationId: null, windowId: 'panel-local', draftId: 'panel-draft', adoptDraftScope: '1' })).resolvedDraftScope, undefined);
+    second.hostFlags.hasSidecar = true;
+    f.host.navigate(second, '/new');
+    await until(() => second.overlay && f.hub.draftWindows.get(second.overlay.getState().windowId)?.hasSidecar === true, 'second blank sidecar registration');
+    const targeted = await f.hub.getState({ view: 'workbench', conversationId: null, windowId: 'panel-local', draftId: 'panel-draft', adoptDraftScope: '1' });
+    assert.deepEqual(targeted.resolvedDraftScope, { windowId: second.overlay.getState().windowId, draftId: second.overlay.getState().draftId });
+  } finally { await f.close(); }
+});

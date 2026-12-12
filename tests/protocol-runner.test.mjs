@@ -306,7 +306,7 @@ test('stdio MCP, Sidecar and authenticated daemon agree on v2, compact dispatch,
   git(f.work, 'init', '-q');
   const peer = attach();
   const version = (await peer.rpc('initialize', {})).serverInfo.version;
-  assert.equal(version, '2.2.1');
+  assert.equal(version, '2.2.2');
   assert.equal(isCompatibleHubVersion('2.0.1'), true);
   assert.equal(isCompatibleHubVersion('2.2.0'), true);
   assert.equal(isCompatibleHubVersion('2.9.9', 2), true);

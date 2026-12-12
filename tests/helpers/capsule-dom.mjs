@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 
 // A main world with event targets, focusable shadow children and measured host rows.
 // Actual Chromium measures CSS boxes in the browser suite.
-export function capsuleWindow(address, { titlebar = false } = {}) {
+export function capsuleWindow(address, { titlebar = false, titlebarOnly = false, hasSidecar = false } = {}) {
   const location = new URL(address);
+  const hostFlags = { hasSidecar };
   class Node extends EventTarget {
     constructor() {
       super();
@@ -91,13 +92,15 @@ export function capsuleWindow(address, { titlebar = false } = {}) {
   const peer = new Node();
   peer.id = 'agy-codex-bridge-capsule';
   peer.width = 100;
-  if (titlebar) {
+  if (titlebar || titlebarOnly) {
     title = body.appendChild(new Node());
     title.className = '@container/titlebar';
-    title.setAttribute('data-testid', 'overview-panel-host');
+    if (!titlebarOnly) title.setAttribute('data-testid', 'overview-panel-host');
     title.width = 520;
-    const brand = title.appendChild(new Node());
-    brand.width = 180;
+    if (!titlebarOnly) {
+      const brand = title.appendChild(new Node());
+      brand.width = 180;
+    }
     group = title.appendChild(new Node());
     group.className = 'shrink-0';
     group.width = 24;
@@ -109,12 +112,14 @@ export function capsuleWindow(address, { titlebar = false } = {}) {
   }
   const document = Object.assign(new EventTarget(), {
     title: 'Fixture - Antigravity', body,
+    hasFocus: () => Boolean(hostFlags.focused),
     createElement: tag => { const node = new Node(); node.tagName = String(tag).toUpperCase(); return node; },
     getElementById: id => body.getElementById(id),
     querySelector: selector => {
-      if (selector.includes('@container/titlebar')) return title?.isConnected ? title : null;
-      if (selector.includes('overview-panel-host') && title) return title.isConnected ? title : null;
-      if (selector.includes('title-menu-bar')) return bar?.isConnected ? bar : null;
+      if (selector.includes('side-panel-sash') && hostFlags.hasSidecar) return body;
+      if (selector.includes('@container/titlebar') && title?.isConnected) return title;
+      if (selector.includes('overview-panel-host') && title?.isConnected && !titlebarOnly) return title;
+      if (selector.includes('title-menu-bar') && bar?.isConnected) return bar;
       return selector.startsWith('#') ? body.getElementById(selector.slice(1)) : null;
     },
     querySelectorAll: () => [],
@@ -128,7 +133,7 @@ export function capsuleWindow(address, { titlebar = false } = {}) {
   }));
   // Use the same global object for the top window and for identifiers such as location.
   runInContext('globalThis.window = globalThis; globalThis.top = globalThis;', context);
-  return { context, document, bar, title, group, peer, location, intervals,
+  return { context, document, bar, title, group, peer, location, intervals, hostFlags,
     evaluate: expression => runInContext(expression, context, { timeout: 1000 }),
     get overlay() { return context.__AGYStepCodeBridgeOverlay; },
     get shadow() { return document.getElementById('agy-stepcode-bridge-capsule')?.shadowRoot; },

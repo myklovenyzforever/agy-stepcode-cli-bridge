@@ -7,7 +7,7 @@ import { HubClient } from './hub-client.mjs';
 
 const SERVER_INFO = {
   name: 'agy-stepcode-bridge',
-  version: '2.2.1',
+  version: '2.2.2',
 };
 
 const origin = { windowId: { type: 'string' }, draftId: { type: 'string' }, cwd: { type: 'string' } };

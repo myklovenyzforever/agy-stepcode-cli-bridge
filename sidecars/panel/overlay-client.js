@@ -389,8 +389,9 @@
       return 'topbar';
     }
     const title = document.querySelector('[class*="@container/titlebar"]');
-    const group = title?.querySelector(':scope > div.shrink-0') || title?.lastElementChild;
-    if (group && group !== title.firstElementChild) {
+    const shrinkGroup = title?.querySelector(':scope > div.shrink-0');
+    const group = shrinkGroup || (title && title.lastElementChild !== title.firstElementChild ? title.lastElementChild : null);
+    if (group) {
       const peer = [...group.children].find(n => n.id === PEER_ID);
       before(group, peer || group.querySelector(':scope > #ag-usage-monitor-capsule') || group.firstElementChild);
       removeEmptySlot();
@@ -662,9 +663,17 @@
   undoButton.addEventListener('click', () => { if (toastUndo) void visibility(toastUndo, true); });
   undoButton.addEventListener('blur', expireToast);
 
+  const hasSidecarOpen = () => Boolean(document.querySelector('[data-testid="side-panel-sash"]')
+    || document.querySelector('[data-testid="toggle-aux-sidebar"][aria-expanded="true"]'));
+  let lastSidecarOpen = hasSidecarOpen();
   const anchors = '[data-testid="title-menu-bar"], [class*="@container/titlebar"], textarea, [contenteditable="true"], [role="textbox"], #' + PEER_ID;
   function domChanged(records) {
-    if (disposed || !ready || hidden()) return;
+    if (disposed || !ready) return;
+    if (!cid) {
+      const sidecarOpen = hasSidecarOpen();
+      if (sidecarOpen !== lastSidecarOpen) { lastSidecarOpen = sidecarOpen; signal('route'); }
+    }
+    if (hidden()) return;
     if (!capsuleHost.isConnected || (state.settings?.capsuleDockMode === 'composer' && capsuleHost.dataset.dock !== 'composer')
       || records.some(r => r.target === capsuleHost.parentElement || [...r.addedNodes].some(n => n.matches?.(anchors) || n.querySelector?.(anchors)))) scheduleLayout();
   }
@@ -686,7 +695,7 @@
       delete window[GLOBAL_KEY];
     }
   }
-  const self = { instanceId, ownerId, version:cfg.version || '2.2.1', isOpen:() => false,
+  const self = { instanceId, ownerId, version:cfg.version || '2.2.2', isOpen:() => false,
     hide:() => visibility({ ...scope(), scope:cid ? 'conversation' : 'draft', visible:false }),
     getState:() => state, updateState, deliverRpcResponses, dispose, destroy:dispose };
   window[GLOBAL_KEY] = self;

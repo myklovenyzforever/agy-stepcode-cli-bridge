@@ -2,6 +2,11 @@
 
 All notable changes to **AGY-Stepcode-CLI-Bridge** are documented in this file.
 
+## [2.2.2] - 2026-12-12
+
+- **修复新建对话页未打开右侧面板时不显示悬浮胶囊**：`lib/cdp-injector.mjs` 的 `inspectHostPage()` 补齐 Antigravity 2.39 顶栏 `[class*="@container/titlebar"]` 识别并增加新窗口短间隔重试，`sidecars/panel/overlay-client.js` 在新建页无左侧标题栏时同样稳定挂载至 `div.shrink-0` 顶栏控制组。
+- **修复新建对话页右侧面板与顶栏胶囊草稿状态不同步**：`lib/hub-service.mjs` 按活跃草稿窗口记录并向跨源隔离的右侧面板返回唯一匹配的 `resolvedDraftScope`（多空白窗口下按侧栏展开与焦点精准区分，保持严格隔离），解决新建页点击「隐藏当前新建页草稿胶囊」或切换预开启开关后顶栏胶囊不同步的问题。
+
 ## [2.2.1] - 2026-12-10
 
 - **修复插件热更新后常驻 MCP / Sidecar 报错 `HUB_OWNER_UNAVAILABLE (ping_identity_mismatch)`**：`mcp/hub-client.mjs` 的 `diagnoseOwner()` 不再把 Hub 的次/修订版本号死锁为精确字符串，改为校验 `protocolVersion === 2`（兼容旧版 `v2.x` 主版本号），避免任何 `v2.x` 热更新后旧 MCP 进程拒连新 Hub；真正发生跨主版本不兼容时区分返回 `ping_version_mismatch` 清晰提示，并保留完整的进程出生标识、端口与实例身份校验。

@@ -21,7 +21,7 @@ function localId(key, renew = false) {
   return value;
 }
 
-let scope, hostNotice, view = 'workbench', state = {}, models = [], modelRequest, accessRequest, undoAction, toastTimer;
+let scope, hostNotice, adoptedDraft, syntheticDraft = false, view = 'workbench', state = {}, models = [], modelRequest, accessRequest, undoAction, toastTimer;
 let views, sync;
 function readSearch() {
   return (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__) || location.search || '';
@@ -38,10 +38,14 @@ function readScope() {
   if (hostNotice && hostNotice.search !== rawSearch) hostNotice = null;
   const cid = hostNotice ? hostNotice.conversationId : params.get('conversationId') ?? hostCid;
   const conversationId = String(cid ?? '').trim() || null;
-  const windowId = hostNotice?.windowId || params.get('windowId') || host.windowId || overlay?.windowId || localId('window');
-  const draftId = conversationId ? null : hostNotice?.draftId || (!hostNotice && params.get('draftId')) ||
-    ((!host.windowId || host.windowId === windowId) && host.draftId) ||
-    (!overlay?.conversationId && overlay?.windowId === windowId && overlay.draftId) || localId('draft', Boolean(scope?.conversationId));
+  if (conversationId) adoptedDraft = null;
+  const explicitWindowId = hostNotice?.windowId || params.get('windowId') || host.windowId || overlay?.windowId || null;
+  const explicitDraftId = conversationId ? null : hostNotice?.draftId || (!hostNotice && params.get('draftId')) ||
+    ((!host.windowId || host.windowId === explicitWindowId) && host.draftId) ||
+    (!overlay?.conversationId && overlay?.windowId === explicitWindowId && overlay.draftId) || null;
+  syntheticDraft = !conversationId && !explicitWindowId && !explicitDraftId;
+  const windowId = explicitWindowId || (syntheticDraft && adoptedDraft?.windowId) || localId('window');
+  const draftId = conversationId ? null : explicitDraftId || (syntheticDraft && adoptedDraft?.draftId) || localId('draft', Boolean(scope?.conversationId));
   return { conversationId, windowId, draftId };
 }
 
@@ -206,6 +210,13 @@ function mountViews() {
 }
 function receive(next) {
   if (checkScope() || next.stateVersion < state.stateVersion) return;
+  if (!scope.conversationId && syntheticDraft && next.resolvedDraftScope?.windowId && next.resolvedDraftScope?.draftId) {
+    const adopted = next.resolvedDraftScope;
+    if (adopted.windowId !== scope.windowId || adopted.draftId !== scope.draftId) {
+      adoptedDraft = { windowId: adopted.windowId, draftId: adopted.draftId };
+      scope = { conversationId: null, windowId: adopted.windowId, draftId: adopted.draftId };
+    }
+  }
   state = next;
   if (next.models) models = next.models;
   applyTheme();
@@ -305,7 +316,10 @@ try {
   scope = readScope();
   mountViews(); header();
   sync = createStateSync({ scope: () => scope, view: () => view,
-    query: tab => tab === 'history' ? views.history.query() : tab === 'workbench' ? { historyLimit: 12 } : {},
+    query: tab => ({
+      ...(syntheticDraft ? { adoptDraftScope: 1 } : {}),
+      ...(tab === 'history' ? views.history.query() : tab === 'workbench' ? { historyLimit: 12 } : {}),
+    }),
     onState: receive, onClock: checkScope, onOffline(message) { setText($('#offline'), message); $('#offline').hidden = !message; } });
   for (const event of ['popstate', 'hashchange', 'focus']) window.addEventListener(event, checkScope);
   window.sidecar?.onConversationChange?.(event => {
